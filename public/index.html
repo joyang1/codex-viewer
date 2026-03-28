@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>codex-viewer</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <main class="layout">
+      <header class="hero">
+        <h1>codex-viewer</h1>
+        <p>Visual reverse map of Codex execution: request, response, context, token, skill, tool, and multimodal image calls.</p>
+      </header>
+
+      <section class="panel controls">
+        <div class="controls-grid">
+          <label>
+            Category
+            <select id="category">
+              <option value="all">all</option>
+              <option value="request">request</option>
+              <option value="response">response</option>
+              <option value="tool_call">tool_call</option>
+              <option value="skill_call">skill_call</option>
+              <option value="agent_md">agent_md</option>
+              <option value="multimodal_image">multimodal_image</option>
+              <option value="parse_error">parse_error</option>
+            </select>
+          </label>
+          <label>
+            Search
+            <input id="query" type="text" placeholder="tool name, model, skill..." />
+          </label>
+          <label>
+            Limit
+            <input id="limit" type="number" value="200" min="1" max="1000" />
+          </label>
+          <button id="reload" type="button">Reload Trace</button>
+        </div>
+      </section>
+
+      <section class="panel" id="summary"></section>
+
+      <section class="panel two-col">
+        <div>
+          <h2>Category Distribution</h2>
+          <div id="category-chart" class="stack"></div>
+        </div>
+        <div>
+          <h2>Token Overview</h2>
+          <div id="token-chart" class="stack"></div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2>Execution Timeline</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>Time</th>
+                <th>Category</th>
+                <th>Direction</th>
+                <th>Title</th>
+                <th>Model/Call</th>
+                <th>Tokens</th>
+              </tr>
+            </thead>
+            <tbody id="events"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2>Event Detail</h2>
+        <pre id="event-detail">Click one event to inspect full payload.</pre>
+      </section>
+    </main>
+
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

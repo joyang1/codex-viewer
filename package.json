@@ -1,0 +1,40 @@
+{
+  "name": "codex-viewer",
+  "version": "0.1.0",
+  "description": "Visualize Codex execution traces: requests, responses, context, tokens, skills, tools, and multimodal calls.",
+  "type": "module",
+  "main": "src/index.js",
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "bin": {
+    "codex-viewer": "bin/codex-viewer.js"
+  },
+  "files": [
+    "bin",
+    "src",
+    "public",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "start": "node bin/codex-viewer.js serve",
+    "analyze": "node bin/codex-viewer.js analyze",
+    "test": "node --test"
+  },
+  "keywords": [
+    "codex",
+    "trace",
+    "viewer",
+    "token",
+    "debug"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "commander": "^14.0.0",
+    "express": "^5.1.0"
+  }
+}
