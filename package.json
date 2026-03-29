@@ -1,7 +1,7 @@
 {
   "name": "codex-viewer",
   "version": "0.1.0",
-  "description": "Visualize Codex execution traces: requests, responses, context, tokens, skills, tools, and multimodal calls.",
+  "description": "Realtime and offline visualization for Codex execution: requests, responses, context, tokens, skills, tools, and multimodal calls.",
   "type": "module",
   "main": "src/index.js",
   "exports": {

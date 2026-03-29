@@ -6,6 +6,7 @@ import process from 'node:process';
 import { Command } from 'commander';
 import { analyzeRecords } from '../src/core/analyze.js';
 import { loadRawEvents } from '../src/core/load-events.js';
+import { startLiveServer } from '../src/live-server.js';
 import { startServer } from '../src/server.js';
 
 function resolveInput(value) {
@@ -64,7 +65,7 @@ const program = new Command();
 
 program
   .name('codex-viewer')
-  .description('Visualize Codex execution traces from JSON/JSONL event logs')
+  .description('Visualize Codex execution traces in realtime or from JSON/JSONL logs')
   .version('0.1.0');
 
 program
@@ -125,6 +126,64 @@ program
           return;
         }
         closed = true;
+        result.server.close(() => resolve());
+      }
+
+      process.on('SIGINT', shutdown);
+      process.on('SIGTERM', shutdown);
+    });
+  });
+
+program
+  .command('live')
+  .argument('[prompt...]', 'prompt passed to codex exec')
+  .option('-p, --port <port>', 'viewer server port', '3789')
+  .option('-H, --host <host>', 'viewer server host', '127.0.0.1')
+  .option('--codex-bin <path>', 'codex executable path', 'codex')
+  .option('-C, --cd <dir>', 'codex working root (same as codex -C)')
+  .option('-m, --model <model>', 'codex model')
+  .option('-s, --sandbox <mode>', 'codex sandbox mode')
+  .option('--profile <name>', 'codex profile')
+  .option('--raw <arg...>', 'additional raw arguments forwarded to codex exec')
+  .action(async (promptParts, options) => {
+    const port = Number.parseInt(options.port, 10);
+    const host = String(options.host || '127.0.0.1');
+    const prompt = Array.isArray(promptParts) ? promptParts.join(' ').trim() : '';
+
+    if (!Number.isFinite(port) || port <= 0) {
+      throw new Error(`Invalid port: ${options.port}`);
+    }
+
+    const result = await startLiveServer({
+      host,
+      port,
+      runnerOptions: {
+        codexBin: options.codexBin,
+        cwd: process.cwd(),
+        cd: options.cd,
+        model: options.model,
+        sandbox: options.sandbox,
+        profile: options.profile,
+        prompt,
+        rawArgs: options.raw || []
+      }
+    });
+
+    console.log(`Live viewer: http://${host}:${port}`);
+    console.log('Source: codex exec --json (real-time stream)');
+    if (prompt) {
+      console.log(`Prompt: ${prompt}`);
+    }
+
+    await new Promise((resolve) => {
+      let closed = false;
+
+      function shutdown() {
+        if (closed) {
+          return;
+        }
+        closed = true;
+        result.stopRunner();
         result.server.close(() => resolve());
       }
 

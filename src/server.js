@@ -34,10 +34,12 @@ export async function startServer({ inputPath, host = '127.0.0.1', port = 3789 }
 
   app.get('/api/summary', (_req, res) => {
     res.json({
+      mode: 'file',
       inputPath: state.inputPath,
       files: state.files,
       loadedAt: state.loadedAt,
-      summary: state.summary
+      summary: state.summary,
+      live: null
     });
   });
 

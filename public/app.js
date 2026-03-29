@@ -11,11 +11,14 @@ const els = {
 };
 
 const state = {
+  mode: 'file',
   summary: null,
   loadedAt: null,
   inputPath: null,
   files: [],
-  events: []
+  events: [],
+  live: null,
+  selectedEventId: null
 };
 
 function formatInt(value) {
@@ -58,6 +61,10 @@ function renderSummary() {
     return;
   }
 
+  const liveCommand = state.live?.command
+    ? `${state.live.command.bin} ${state.live.command.args.join(' ')}`
+    : 'n/a';
+
   els.summary.innerHTML = `
     <div class="summary-grid">
       <div class="card">
@@ -78,10 +85,19 @@ function renderSummary() {
       </div>
     </div>
     <p>
+      <strong>Mode:</strong> ${state.mode}<br />
       <strong>Input:</strong> ${state.inputPath}<br />
-      <strong>Loaded:</strong> ${formatTime(state.loadedAt)}
+      <strong>Loaded:</strong> ${formatTime(state.loadedAt)}<br />
+      <strong>Status:</strong> ${state.live?.status?.state || 'n/a'} ${state.live?.status?.eventCount != null ? `(events: ${formatInt(state.live.status.eventCount)})` : ''}<br />
+      <strong>Command:</strong> ${liveCommand}
     </p>
   `;
+
+  if (state.mode === 'live') {
+    els.reload.textContent = 'Stop Live';
+  } else {
+    els.reload.textContent = 'Reload Trace';
+  }
 }
 
 function renderBars(container, rows) {
@@ -128,10 +144,15 @@ function renderTokenChart() {
 
 function renderEvents() {
   els.events.innerHTML = '';
+  let selected = null;
 
   state.events.forEach((event) => {
     const tr = document.createElement('tr');
     tr.setAttribute('data-clickable', 'true');
+    if (event.id === state.selectedEventId) {
+      selected = event;
+      tr.style.background = '#f0f9f6';
+    }
 
     const callName = event.toolName || event.skillName || event.agentMdRef || '-';
     const tokenTotal = event.tokens?.total || 0;
@@ -149,6 +170,7 @@ function renderEvents() {
     `;
 
     tr.addEventListener('click', () => {
+      state.selectedEventId = event.id;
       els.detail.textContent = JSON.stringify(event, null, 2);
     });
 
@@ -158,6 +180,11 @@ function renderEvents() {
   if (!state.events.length) {
     els.events.innerHTML = '<tr><td colspan="7">No events matched your filters.</td></tr>';
     els.detail.textContent = 'No event selected.';
+    return;
+  }
+
+  if (selected) {
+    els.detail.textContent = JSON.stringify(selected, null, 2);
   }
 }
 
@@ -168,9 +195,20 @@ async function loadSummary() {
   }
   const payload = await res.json();
   state.summary = payload.summary;
+  state.mode = payload.mode || 'file';
   state.loadedAt = payload.loadedAt;
   state.inputPath = payload.inputPath;
   state.files = payload.files || [];
+  state.live = payload.live || null;
+}
+
+async function loadLiveStatus() {
+  const res = await fetch('/api/live/status');
+  if (!res.ok) {
+    return;
+  }
+  const payload = await res.json();
+  state.live = payload;
 }
 
 async function loadEvents() {
@@ -190,7 +228,7 @@ async function loadEvents() {
 
 async function refreshAll() {
   try {
-    await Promise.all([loadSummary(), loadEvents()]);
+    await Promise.all([loadSummary(), loadEvents(), loadLiveStatus()]);
     renderSummary();
     renderCategoryChart();
     renderTokenChart();
@@ -202,9 +240,10 @@ async function refreshAll() {
 
 async function reloadTrace() {
   els.reload.disabled = true;
-  els.reload.textContent = 'Reloading...';
+  els.reload.textContent = state.mode === 'live' ? 'Stopping...' : 'Reloading...';
   try {
-    const res = await fetch('/api/reload', { method: 'POST' });
+    const endpoint = state.mode === 'live' ? '/api/live/stop' : '/api/reload';
+    const res = await fetch(endpoint, { method: 'POST' });
     if (!res.ok) {
       const payload = await res.json();
       throw new Error(payload.error || `Reload failed (${res.status})`);
@@ -214,7 +253,7 @@ async function reloadTrace() {
     alert(error.message);
   } finally {
     els.reload.disabled = false;
-    els.reload.textContent = 'Reload Trace';
+    els.reload.textContent = state.mode === 'live' ? 'Stop Live' : 'Reload Trace';
   }
 }
 
@@ -232,3 +271,9 @@ els.limit.addEventListener('change', onFilterChange);
 els.reload.addEventListener('click', reloadTrace);
 
 refreshAll();
+
+setInterval(() => {
+  if (state.mode === 'live') {
+    refreshAll();
+  }
+}, 1200);

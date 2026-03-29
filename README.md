@@ -1,6 +1,10 @@
 # codex-viewer
 
 `codex-viewer` 是一个可全局安装的 npm CLI，用于逆向可视化 Codex 执行过程。
+它支持两种模式：
+
+- **实时监控（live）**：直接拉起 `codex exec --json`，流式展示事件
+- **离线回放（serve/analyze）**：对 JSON/JSONL trace 做分析
 
 它会从 JSON/JSONL trace 日志里抽取并展示：
 
@@ -29,7 +33,32 @@ npm run start -- ./test/fixtures/sample.jsonl
 
 ## 使用
 
-### 1) 命令行汇总
+### 1) 实时监控（推荐）
+
+```bash
+codex-viewer live "请帮我分析这个仓库"
+```
+
+可选参数：
+
+```bash
+codex-viewer live "fix ci" --model gpt-5.4 --sandbox workspace-write --profile default
+```
+
+打开 `http://127.0.0.1:3789` 可实时看到：
+
+- 请求 / 响应
+- 上下文变化
+- token 消耗
+- `agent.md` / skills / tools / 图片多模态事件（取决于 Codex 事件本身是否暴露）
+
+说明：
+
+- `live` 模式不依赖 jsonl 文件
+- 数据源是 `codex exec --json` 的标准输出流
+- 需要通过 `codex-viewer live` 启动该次 Codex 任务（当前版本不附着到已在别处运行的旧会话）
+
+### 2) 命令行汇总（离线）
 
 ```bash
 codex-viewer analyze /path/to/trace-or-folder
@@ -41,7 +70,7 @@ codex-viewer analyze /path/to/trace-or-folder
 codex-viewer analyze /path/to/trace --json -o summary.json
 ```
 
-### 2) 启动可视化面板
+### 3) 启动可视化面板（离线）
 
 ```bash
 codex-viewer serve /path/to/trace-or-folder --port 3789 --host 127.0.0.1
@@ -61,6 +90,8 @@ codex-viewer serve /path/to/trace-or-folder --port 3789 --host 127.0.0.1
 - `GET /api/events?category=tool_call&q=exec_command&limit=200`
 - `GET /api/events/:id`
 - `POST /api/reload`
+- `GET /api/live/status`（仅 live 模式）
+- `POST /api/live/stop`（仅 live 模式）
 
 ## 输入日志格式
 
