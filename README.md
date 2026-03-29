@@ -36,13 +36,13 @@ npm run start -- ./test/fixtures/sample.jsonl
 ### 1) 实时监控（推荐）
 
 ```bash
-codex-viewer live "请帮我分析这个仓库"
+codex-viewer live
 ```
 
-可选参数：
+可选参数（多项目根目录）：
 
 ```bash
-codex-viewer live "fix ci" --model gpt-5.4 --sandbox workspace-write --profile default
+codex-viewer live --project-root /path/workspace-a /path/workspace-b --model gpt-5.4 --sandbox workspace-write
 ```
 
 打开 `http://127.0.0.1:3789` 可实时看到：
@@ -52,11 +52,17 @@ codex-viewer live "fix ci" --model gpt-5.4 --sandbox workspace-write --profile d
 - token 消耗
 - `agent.md` / skills / tools / 图片多模态事件（取决于 Codex 事件本身是否暴露）
 
+左侧支持：
+
+- 项目入口列表（自动扫描 project root 下的一层项目）
+- 选择当前项目
+- 在页面里直接输入 Prompt 并启动/停止 Codex 任务
+
 说明：
 
 - `live` 模式不依赖 jsonl 文件
 - 数据源是 `codex exec --json` 的标准输出流
-- 需要通过 `codex-viewer live` 启动该次 Codex 任务（当前版本不附着到已在别处运行的旧会话）
+- 当前版本是“通过 `codex-viewer live` 启动新任务并监控”；不附着到已在别处运行的旧会话
 
 ### 2) 命令行汇总（离线）
 
@@ -91,6 +97,9 @@ codex-viewer serve /path/to/trace-or-folder --port 3789 --host 127.0.0.1
 - `GET /api/events/:id`
 - `POST /api/reload`
 - `GET /api/live/status`（仅 live 模式）
+- `GET /api/projects`（仅 live 模式）
+- `POST /api/projects/select`（仅 live 模式）
+- `POST /api/live/start`（仅 live 模式）
 - `POST /api/live/stop`（仅 live 模式）
 
 ## 输入日志格式

@@ -140,18 +140,29 @@ program
   .option('-p, --port <port>', 'viewer server port', '3789')
   .option('-H, --host <host>', 'viewer server host', '127.0.0.1')
   .option('--codex-bin <path>', 'codex executable path', 'codex')
+  .option('--project-root <dir...>', 'project roots shown in the left sidebar')
   .option('-C, --cd <dir>', 'codex working root (same as codex -C)')
   .option('-m, --model <model>', 'codex model')
   .option('-s, --sandbox <mode>', 'codex sandbox mode')
   .option('--profile <name>', 'codex profile')
+  .option('--max-events <n>', 'max buffered events in memory', '5000')
   .option('--raw <arg...>', 'additional raw arguments forwarded to codex exec')
   .action(async (promptParts, options) => {
     const port = Number.parseInt(options.port, 10);
     const host = String(options.host || '127.0.0.1');
     const prompt = Array.isArray(promptParts) ? promptParts.join(' ').trim() : '';
+    const maxEvents = Number.parseInt(options.maxEvents, 10);
+    const projectRoots = Array.isArray(options.projectRoot) && options.projectRoot.length
+      ? options.projectRoot.map((item) => path.resolve(String(item)))
+      : [process.cwd()];
+    const defaultProjectPath = options.cd ? path.resolve(String(options.cd)) : projectRoots[0];
 
     if (!Number.isFinite(port) || port <= 0) {
       throw new Error(`Invalid port: ${options.port}`);
+    }
+
+    if (!Number.isFinite(maxEvents) || maxEvents < 100) {
+      throw new Error(`Invalid --max-events value: ${options.maxEvents}`);
     }
 
     const result = await startLiveServer({
@@ -159,21 +170,22 @@ program
       port,
       runnerOptions: {
         codexBin: options.codexBin,
-        cwd: process.cwd(),
-        cd: options.cd,
+        projectRoots,
+        defaultProjectPath,
         model: options.model,
         sandbox: options.sandbox,
         profile: options.profile,
-        prompt,
-        rawArgs: options.raw || []
+        rawArgs: options.raw || [],
+        maxEvents,
+        initialPrompt: prompt || null
       }
     });
 
     console.log(`Live viewer: http://${host}:${port}`);
     console.log('Source: codex exec --json (real-time stream)');
-    if (prompt) {
-      console.log(`Prompt: ${prompt}`);
-    }
+    console.log(`Project roots: ${projectRoots.join(', ')}`);
+    console.log(`Default project: ${defaultProjectPath}`);
+    console.log(prompt ? `Prompt: ${prompt}` : 'Start tasks from the left sidebar in the web UI.');
 
     await new Promise((resolve) => {
       let closed = false;
