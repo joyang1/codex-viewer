@@ -38,7 +38,7 @@
 ### 全局安装
 
 ```bash
-npm install -g @joyang1/codex-viewer
+npm install -g @tommy94/codex-viewer
 ```
 
 安装完成后可直接运行：
@@ -50,7 +50,7 @@ codex-viewer --port 3789
 ### 免安装快速运行
 
 ```bash
-npx @joyang1/codex-viewer --port 3789
+npx @tommy94/codex-viewer --port 3789
 ```
 
 ## 前置条件
@@ -190,34 +190,42 @@ npm run pack:check
 
 工作流会在以下场景触发：
 
+- 推送到 `main`
 - 手动触发 `workflow_dispatch`
 - 推送 `v*` tag，例如 `v0.4.0`
 
 发布前需要先在 npm 包设置里配置 Trusted Publisher：
 
 1. 打开 npm 上的包设置页面
-2. 进入 `Trusted Publisher`
-3. 选择 `GitHub Actions`
-4. 填入：
+2. 打开包 `@tommy94/codex-viewer`
+3. 进入 `Trusted Publisher`
+4. 选择 `GitHub Actions`
+5. 填入：
    - GitHub user/org: `joyang1`
    - repository: `codex-viewer`
    - workflow filename: `publish.yml`
 
-之后推荐这样发布：
+配置完成后，推荐的发布方式是：
 
 ```bash
 git checkout main
 git pull
-git tag v0.4.0
-git push origin main --tags
+npm version patch
+git push origin main --follow-tags
 ```
 
-工作流会自动执行：
+合并或推送到 `main` 后，工作流会自动执行：
 
 - `npm ci`
 - `npm test --silent`
 - `npm pack --dry-run`
-- `npm publish --access public`
+- 检查当前版本是否已发布
+- 若该版本尚未发布，则自动执行 `npm publish --access public`
+
+这意味着：
+
+- 只要 `main` 上的 `package.json` 版本号是一个新版本，Actions 就会自动发布
+- 如果你只是提交普通代码、但版本号没变，工作流会自动跳过发布，不会重复报错
 
 ### 本地发布方式
 
@@ -233,13 +241,13 @@ npm publish --access public --otp=<6-digit-code>
 当前仓库默认使用作用域包名：
 
 ```bash
-@joyang1/codex-viewer
+@tommy94/codex-viewer
 ```
 
 对应安装命令会变成：
 
 ```bash
-npm install -g @joyang1/codex-viewer
+npm install -g @tommy94/codex-viewer
 ```
 
 ## 建议在发布前再补一项

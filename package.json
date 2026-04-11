@@ -1,5 +1,5 @@
 {
-  "name": "@joyang1/codex-viewer",
+  "name": "@tommy94/codex-viewer",
   "version": "0.4.0",
   "description": "Web UI and realtime protocol inspector for Codex CLI with direct proxy capture.",
   "type": "module",
