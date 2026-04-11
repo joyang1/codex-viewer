@@ -113,20 +113,22 @@ PR 标题建议：
 
 1. 确保默认分支已经包含：
    - `.github/workflows/publish.yml`
-2. 在 npm 包设置中配置 Trusted Publisher：
+2. 在 npm 包 `@tommy94/codex-viewer` 的设置中配置 Trusted Publisher：
    - GitHub user/org: `joyang1`
    - repository: `codex-viewer`
    - workflow filename: `publish.yml`
-3. 在 `main` 上创建并推送版本 tag：
+3. 在 `main` 上提升版本并推送：
 
 ```bash
 git checkout main
 git pull
-git tag v0.4.0
-git push origin main --tags
+npm version patch
+git push origin main --follow-tags
 ```
 
-4. 等待 GitHub Actions 完成发布
+4. GitHub Actions 会在推到 `main` 后自动运行
+5. 如果该版本尚未发布，会自动发布到 npm
+6. 如果该版本已经存在，会自动跳过发布
 
 ### Local Fallback Release
 
