@@ -180,13 +180,54 @@ npm run pack:check
 
 ## 发布到 npm
 
-项目已经准备成可直接发布的 npm CLI 包。正式发布前，建议按下面顺序执行：
+项目已经准备成可直接发布的 npm CLI 包。推荐使用 GitHub Actions + npm Trusted Publishing 来发布，而不是在本地执行 `npm publish`。
+
+### 推荐发布方式：GitHub Actions
+
+仓库已包含工作流：
+
+- [`publish.yml`](./.github/workflows/publish.yml)
+
+工作流会在以下场景触发：
+
+- 手动触发 `workflow_dispatch`
+- 推送 `v*` tag，例如 `v0.4.0`
+
+发布前需要先在 npm 包设置里配置 Trusted Publisher：
+
+1. 打开 npm 上的包设置页面
+2. 进入 `Trusted Publisher`
+3. 选择 `GitHub Actions`
+4. 填入：
+   - GitHub user/org: `joyang1`
+   - repository: `codex-viewer`
+   - workflow filename: `publish.yml`
+
+之后推荐这样发布：
+
+```bash
+git checkout main
+git pull
+git tag v0.4.0
+git push origin main --tags
+```
+
+工作流会自动执行：
+
+- `npm ci`
+- `npm test --silent`
+- `npm pack --dry-run`
+- `npm publish --access public`
+
+### 本地发布方式
+
+如果你临时仍要从本地发布，建议按下面顺序执行：
 
 ```bash
 npm login
 npm whoami
 npm run pack:check
-npm publish --access public
+npm publish --access public --otp=<6-digit-code>
 ```
 
 当前仓库默认使用作用域包名：
