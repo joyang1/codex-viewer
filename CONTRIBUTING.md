@@ -107,13 +107,36 @@ PR 标题建议：
 
 ## Release Flow
 
-发布前建议按顺序执行：
+默认推荐用 GitHub Actions 发布，而不是本地发布。
+
+### GitHub Actions Release
+
+1. 确保默认分支已经包含：
+   - `.github/workflows/publish.yml`
+2. 在 npm 包设置中配置 Trusted Publisher：
+   - GitHub user/org: `joyang1`
+   - repository: `codex-viewer`
+   - workflow filename: `publish.yml`
+3. 在 `main` 上创建并推送版本 tag：
+
+```bash
+git checkout main
+git pull
+git tag v0.4.0
+git push origin main --tags
+```
+
+4. 等待 GitHub Actions 完成发布
+
+### Local Fallback Release
+
+如果必须本地发布，再执行：
 
 ```bash
 npm whoami
 npm test
 npm run pack:check
-npm publish --access public
+npm publish --access public --otp=<6-digit-code>
 ```
 
-如果账号启用了 2FA，发布时需要补 `--otp=<code>`。
+如果账号启用了 2FA，本地发布必须补 `--otp=<code>`。
