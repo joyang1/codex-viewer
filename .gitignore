@@ -4,3 +4,4 @@ node_modules
 npm-debug.log*
 coverage
 *.tgz
+.codex-viewer/mitm-ca/

@@ -1,0 +1,54 @@
+<svg width="1400" height="860" viewBox="0 0 1400 860" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <rect width="1400" height="860" rx="28" fill="#0A0F15"/>
+  <rect x="18" y="18" width="1364" height="824" rx="24" fill="#10161F" stroke="#273344"/>
+  <rect x="42" y="42" width="1316" height="92" rx="20" fill="#111A24" stroke="#273344"/>
+  <text x="72" y="82" fill="#F3F7FD" font-family="monospace" font-size="30" font-weight="700">request visualization</text>
+  <text x="72" y="112" fill="#8FA1B7" font-family="monospace" font-size="18">request / response / protocol / terminal</text>
+  <rect x="58" y="162" width="1284" height="58" rx="18" fill="#111A24" stroke="#2A3545"/>
+  <rect x="76" y="178" width="132" height="26" rx="13" fill="#17324A"/>
+  <text x="100" y="196" fill="#CFE7FF" font-family="monospace" font-size="16">requests 12</text>
+  <rect x="222" y="178" width="136" height="26" rx="13" fill="#143522"/>
+  <text x="244" y="196" fill="#C9F5D7" font-family="monospace" font-size="16">responses 12</text>
+  <rect x="372" y="178" width="116" height="26" rx="13" fill="#3A2914"/>
+  <text x="396" y="196" fill="#FFD7A3" font-family="monospace" font-size="16">tools 7</text>
+  <rect x="58" y="244" width="1284" height="562" rx="22" fill="#0E141C" stroke="#273344"/>
+  <rect x="82" y="268" width="232" height="514" rx="18" fill="#0C1219" stroke="#273344"/>
+  <text x="104" y="302" fill="#F3F7FD" font-family="monospace" font-size="22" font-weight="700">timeline</text>
+  <rect x="102" y="328" width="192" height="82" rx="14" fill="#132031" stroke="#2B4561"/>
+  <text x="120" y="358" fill="#CDE5FF" font-family="monospace" font-size="18" font-weight="700">round 1</text>
+  <text x="120" y="386" fill="#9EB4C9" font-family="monospace" font-size="15">request - tool - response</text>
+  <rect x="102" y="424" width="192" height="82" rx="14" fill="#132031" stroke="#2B4561"/>
+  <text x="120" y="454" fill="#CDE5FF" font-family="monospace" font-size="18" font-weight="700">round 2</text>
+  <text x="120" y="482" fill="#9EB4C9" font-family="monospace" font-size="15">continuation request</text>
+  <rect x="336" y="268" width="982" height="160" rx="18" fill="#121A24" stroke="#273344"/>
+  <text x="362" y="302" fill="#F2F7FE" font-family="monospace" font-size="22" font-weight="700">request</text>
+  <rect x="362" y="320" width="118" height="24" rx="12" fill="#17324A"/>
+  <text x="384" y="337" fill="#CDE6FF" font-family="monospace" font-size="14">messages 4</text>
+  <rect x="490" y="320" width="104" height="24" rx="12" fill="#17324A"/>
+  <text x="514" y="337" fill="#CDE6FF" font-family="monospace" font-size="14">tools 1</text>
+  <rect x="362" y="360" width="930" height="48" rx="12" fill="#0D1218"/>
+  <text x="382" y="390" fill="#D9E4F2" font-family="monospace" font-size="16">Continue this Codex conversation ...</text>
+  <rect x="336" y="446" width="982" height="154" rx="18" fill="#111C17" stroke="#274438"/>
+  <text x="362" y="480" fill="#F4FFFA" font-family="monospace" font-size="22" font-weight="700">response chain</text>
+  <rect x="362" y="500" width="148" height="28" rx="14" fill="#17324A"/>
+  <text x="384" y="519" fill="#CFE7FF" font-family="monospace" font-size="14">raw request</text>
+  <text x="530" y="520" fill="#7D8FA4" font-family="monospace" font-size="18">→</text>
+  <rect x="560" y="500" width="134" height="28" rx="14" fill="#3A2914"/>
+  <text x="584" y="519" fill="#FFD9A7" font-family="monospace" font-size="14">tool call</text>
+  <text x="714" y="520" fill="#7D8FA4" font-family="monospace" font-size="18">→</text>
+  <rect x="744" y="500" width="164" height="28" rx="14" fill="#2E2A11"/>
+  <text x="768" y="519" fill="#FFE7A9" font-family="monospace" font-size="14">tool response</text>
+  <text x="928" y="520" fill="#7D8FA4" font-family="monospace" font-size="18">→</text>
+  <rect x="958" y="500" width="182" height="28" rx="14" fill="#17324A"/>
+  <text x="980" y="519" fill="#CFE7FF" font-family="monospace" font-size="14">continuation</text>
+  <text x="1160" y="520" fill="#7D8FA4" font-family="monospace" font-size="18">→</text>
+  <rect x="1190" y="500" width="96" height="28" rx="14" fill="#143522"/>
+  <text x="1212" y="519" fill="#D3F6DF" font-family="monospace" font-size="14">final</text>
+  <rect x="362" y="546" width="930" height="34" rx="10" fill="#0D1218"/>
+  <text x="382" y="568" fill="#D9E4F2" font-family="monospace" font-size="15">web_search -> weather: Shanghai, China</text>
+  <rect x="336" y="618" width="982" height="164" rx="18" fill="#111A24" stroke="#273344"/>
+  <text x="362" y="652" fill="#F2F7FE" font-family="monospace" font-size="22" font-weight="700">terminal</text>
+  <rect x="362" y="672" width="930" height="84" rx="12" fill="#0A0D12"/>
+  <text x="384" y="704" fill="#C9D4E2" font-family="monospace" font-size="17">[codex-viewer] proxy ready</text>
+  <text x="384" y="732" fill="#C9D4E2" font-family="monospace" font-size="17">Run #7 started</text>
+</svg>

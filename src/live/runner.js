@@ -1,50 +1,50 @@
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import readline from 'node:readline';
-import { safeJsonParse } from '../core/utils.js';
 import { buildCodexExecArgs } from './command.js';
 
-function makeStructuredRecord({ stream, lineNumber, line }) {
-  const timestamp = new Date().toISOString();
+function safeJsonParse(line) {
+  try {
+    return { ok: true, value: JSON.parse(line) };
+  } catch {
+    return { ok: false };
+  }
+}
+
+export function parseRunnerLine(line, stream) {
   const parsed = safeJsonParse(line);
 
   if (parsed.ok && parsed.value && typeof parsed.value === 'object') {
     return {
-      payload: {
-        ...parsed.value,
-        observed_at: timestamp
-      },
-      __source: {
-        file: `live:${stream}`,
-        line: lineNumber
-      }
+      stream,
+      kind: 'json',
+      payload: parsed.value,
+      raw: line,
+      timestamp: new Date().toISOString()
     };
   }
 
   return {
-    payload: {
-      type: stream === 'stderr' ? 'process.stderr' : 'process.stdout',
-      timestamp,
-      message: line,
-      stream
-    },
-    __source: {
-      file: `live:${stream}`,
-      line: lineNumber
-    }
+    stream,
+    kind: 'text',
+    text: line,
+    raw: line,
+    timestamp: new Date().toISOString()
   };
 }
 
-export function startLiveRunner(options = {}) {
+export function startRunner(options = {}) {
   const codexBin = String(options.codexBin || 'codex');
-  const cwd = path.resolve(options.cwd || process.cwd());
+  const cwd = path.resolve(String(options.cwd || process.cwd()));
+
   const args = buildCodexExecArgs({
+    prompt: options.prompt,
     model: options.model,
     sandbox: options.sandbox,
     profile: options.profile,
     cd: options.cd,
-    prompt: options.prompt,
-    rawArgs: options.rawArgs
+    rawArgs: options.rawArgs,
+    skipGitRepoCheck: options.skipGitRepoCheck
   });
 
   const status = {
@@ -55,8 +55,11 @@ export function startLiveRunner(options = {}) {
     exitCode: null,
     signal: null,
     error: null,
-    eventCount: 0
+    lineCount: 0
   };
+
+  const onLine = typeof options.onLine === 'function' ? options.onLine : () => {};
+  const onStatus = typeof options.onStatus === 'function' ? options.onStatus : () => {};
 
   const child = spawn(codexBin, args, {
     cwd,
@@ -64,29 +67,20 @@ export function startLiveRunner(options = {}) {
     stdio: ['ignore', 'pipe', 'pipe']
   });
 
-  status.pid = child.pid || null;
   status.state = 'running';
+  status.pid = child.pid || null;
+  onStatus({ ...status });
 
-  const onRecord = typeof options.onRecord === 'function' ? options.onRecord : () => {};
-  const onStatus = typeof options.onStatus === 'function' ? options.onStatus : () => {};
-
-  let stdoutLine = 0;
-  let stderrLine = 0;
-
-  const stdoutReader = readline.createInterface({ input: child.stdout });
-  stdoutReader.on('line', (line) => {
-    stdoutLine += 1;
-    const record = makeStructuredRecord({ stream: 'stdout', lineNumber: stdoutLine, line });
-    status.eventCount += 1;
-    onRecord(record);
+  const stdoutRl = readline.createInterface({ input: child.stdout });
+  stdoutRl.on('line', (line) => {
+    status.lineCount += 1;
+    onLine(parseRunnerLine(line, 'stdout'));
   });
 
-  const stderrReader = readline.createInterface({ input: child.stderr });
-  stderrReader.on('line', (line) => {
-    stderrLine += 1;
-    const record = makeStructuredRecord({ stream: 'stderr', lineNumber: stderrLine, line });
-    status.eventCount += 1;
-    onRecord(record);
+  const stderrRl = readline.createInterface({ input: child.stderr });
+  stderrRl.on('line', (line) => {
+    status.lineCount += 1;
+    onLine(parseRunnerLine(line, 'stderr'));
   });
 
   child.on('error', (error) => {
@@ -97,22 +91,12 @@ export function startLiveRunner(options = {}) {
   });
 
   child.on('exit', (code, signal) => {
-    status.state = code === 0 ? 'exited' : 'failed';
     status.exitCode = code;
     status.signal = signal;
     status.exitedAt = new Date().toISOString();
+    status.state = code === 0 ? 'exited' : 'failed';
     onStatus({ ...status });
   });
-
-  onStatus({ ...status });
-
-  function stop() {
-    if (child.exitCode == null) {
-      child.kill('SIGTERM');
-      return true;
-    }
-    return false;
-  }
 
   return {
     command: {
@@ -123,6 +107,13 @@ export function startLiveRunner(options = {}) {
     getStatus() {
       return { ...status };
     },
-    stop
+    stop() {
+      if (child.exitCode != null) {
+        return false;
+      }
+
+      child.kill('SIGTERM');
+      return true;
+    }
   };
 }

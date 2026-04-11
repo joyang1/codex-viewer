@@ -1,0 +1,36 @@
+<svg width="1400" height="860" viewBox="0 0 1400 860" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <rect width="1400" height="860" rx="28" fill="#0A0F15"/>
+  <rect x="18" y="18" width="1364" height="824" rx="24" fill="#0F151D" stroke="#273344"/>
+  <rect x="42" y="42" width="1316" height="92" rx="20" fill="#111A24" stroke="#273344"/>
+  <text x="72" y="82" fill="#F3F7FD" font-family="monospace" font-size="30" font-weight="700">codex-viewer</text>
+  <text x="72" y="112" fill="#8FA1B7" font-family="monospace" font-size="18">Direct Proxy Mode · Realtime Codex Monitor</text>
+  <rect x="936" y="58" width="138" height="34" rx="17" fill="#0F2519" stroke="#1D6C41"/>
+  <text x="958" y="80" fill="#B4F4C9" font-family="monospace" font-size="18">socket: online</text>
+  <rect x="66" y="166" width="274" height="628" rx="22" fill="#EDEFF3"/>
+  <rect x="352" y="166" width="984" height="628" rx="22" fill="#F6F7FA"/>
+  <text x="92" y="208" fill="#506076" font-family="monospace" font-size="18">workspace</text>
+  <rect x="86" y="226" width="234" height="42" rx="14" fill="#FFFFFF" stroke="#CFD7E3"/>
+  <text x="104" y="253" fill="#1A2430" font-family="monospace" font-size="16">/tmp/codex-viewer</text>
+  <text x="92" y="304" fill="#506076" font-family="monospace" font-size="18">threads</text>
+  <rect x="86" y="320" width="234" height="78" rx="16" fill="#FFFFFF" stroke="#CFD7E3"/>
+  <text x="104" y="350" fill="#111822" font-family="monospace" font-size="20" font-weight="700">codex-viewer</text>
+  <text x="104" y="378" fill="#66778E" font-family="monospace" font-size="16">3 turns folded</text>
+  <rect x="388" y="198" width="390" height="90" rx="18" fill="#F6F7FA"/>
+  <text x="392" y="228" fill="#0F1822" font-family="monospace" font-size="28" font-weight="700">codex simulation</text>
+  <text x="392" y="256" fill="#617287" font-family="monospace" font-size="18">Multi-turn Codex chat with live protocol tracing</text>
+  <rect x="1088" y="208" width="216" height="52" rx="20" fill="#FFFFFF" stroke="#D0D8E4"/>
+  <text x="1116" y="241" fill="#121A24" font-family="monospace" font-size="18">GPT-5.3-Codex ▾</text>
+  <rect x="388" y="308" width="916" height="344" rx="20" fill="#EEF3FA" stroke="#D8E0EB"/>
+  <text x="414" y="344" fill="#62758D" font-family="monospace" font-size="18" font-weight="700">TURN 3</text>
+  <rect x="1020" y="360" width="248" height="92" rx="22" fill="#175C97"/>
+  <text x="1048" y="398" fill="#EAF5FF" font-family="monospace" font-size="20" font-weight="700">USER</text>
+  <text x="1048" y="432" fill="#FFFFFF" font-family="monospace" font-size="22">你是谁？</text>
+  <rect x="420" y="470" width="404" height="128" rx="22" fill="#FFFFFF" stroke="#D8E0EB"/>
+  <text x="448" y="510" fill="#263443" font-family="monospace" font-size="20" font-weight="700">ASSISTANT</text>
+  <text x="448" y="548" fill="#162230" font-family="monospace" font-size="20">我是 Codex，在这个项目里协助你</text>
+  <text x="448" y="578" fill="#162230" font-family="monospace" font-size="20">进行编码、协议追踪和问题排查。</text>
+  <rect x="388" y="676" width="916" height="86" rx="24" fill="#FFFFFF" stroke="#D0D8E4"/>
+  <text x="420" y="724" fill="#7A8899" font-family="monospace" font-size="22">Describe the next Codex task...</text>
+  <rect x="1128" y="694" width="144" height="50" rx="25" fill="#0D5A30"/>
+  <text x="1176" y="725" fill="#F3FFF9" font-family="monospace" font-size="22" font-weight="700">send</text>
+</svg>

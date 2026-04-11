@@ -1,149 +1,195 @@
 # codex-viewer
 
-`codex-viewer` 是一个可全局安装的 npm CLI，用于逆向可视化 Codex 执行过程。
-它支持两种模式：
+`codex-viewer` 是一个面向 Codex CLI 的 Web 可视化工具。它一边在浏览器里代理执行 `codex`，一边实时捕获和展示请求、响应、上下文、多轮工具调用、token 消耗与终端输出。
 
-- **实时监控（live）**：直接拉起 `codex exec --json`，流式展示事件
-- **离线回放（serve/analyze）**：对 JSON/JSONL trace 做分析
+适合这几类场景：
 
-它会从 JSON/JSONL trace 日志里抽取并展示：
+- 想在浏览器里使用接近终端的 Codex 输入体验
+- 想看清 Codex 到模型层的真实 request / response 结构
+- 想排查多轮 tool call、continuation request、token usage 的执行链路
+- 想把 Codex CLI 包装成一个可直接分发给团队使用的 npm 工具
 
-- 请求 / 响应
-- 上下文线索（messages / input）
-- token 消耗（input / output / total / context）
-- `agent.md` 相关引用
-- skills 调用
-- tools 调用
-- 多模态图片事件
+## 功能概览
+
+- 浏览器中直接发起 Codex 任务，支持多轮上下文持久化
+- 直连代理拦截 Codex 与模型上游之间的 HTTP / SSE / WebSocket 数据
+- 实时查看 request、response、protocol chain、timeline、terminal
+- 单独查看工具调用与工具响应，并追踪 continuation request
+- JSON 可视化查看，支持树形折叠、格式化代码视图、复制与下载
+- 支持图片与文件附件
+- 自动处理非 ASCII 工作目录，必要时镜像到 `/tmp`
+
+## 界面预览
+
+### 1. Codex 输入工作区
+
+![Codex input workspace](./docs/screenshots/codex-input.svg)
+
+### 2. 请求可视化面板
+
+![Request visualization](./docs/screenshots/request-visualization.svg)
+
+### 3. JSON 结构查看
+
+![JSON viewer](./docs/screenshots/json-viewer.svg)
 
 ## 安装
+
+### 全局安装
 
 ```bash
 npm install -g codex-viewer
 ```
 
-本地开发可用：
+安装完成后可直接运行：
+
+```bash
+codex-viewer --port 3789
+```
+
+### 免安装快速运行
+
+```bash
+npx codex-viewer --port 3789
+```
+
+## 前置条件
+
+在启动 `codex-viewer` 之前，请确认：
+
+- 已安装 Node.js `18+`
+- 已安装可执行的 `codex` CLI
+- `codex` 已完成登录或具备可用的 API / CLI 认证环境
+
+如果你的 `codex` 不在系统 PATH 中，可以通过 `--codex-bin` 指定路径。
+
+## 启动方式
+
+最常用的启动命令：
+
+```bash
+codex-viewer --port 3789
+```
+
+然后打开：
+
+```text
+http://127.0.0.1:3789
+```
+
+你之前本地用的这条命令依然可用：
+
+```bash
+node bin/codex-viewer.js --port 3789
+```
+
+## 常用参数
+
+```bash
+codex-viewer \
+  --port 3789 \
+  --host 127.0.0.1 \
+  --cd /path/to/workspace \
+  --codex-bin codex \
+  --proxy-port 0
+```
+
+主要参数说明：
+
+- `--port`：Web 服务端口，默认 `3789`
+- `--host`：监听地址，默认 `127.0.0.1`
+- `--cd`：默认工作目录
+- `--codex-bin`：Codex CLI 路径，默认 `codex`
+- `--proxy-port`：本地直连代理端口，默认 `0`，表示自动分配空闲端口
+- `--max-events`：前端保留的结构化事件数量
+- `--proxy-max-body`：单个 HTTP 请求/响应允许捕获的最大 body 大小
+- `--proxy-max-ws`：单个 WebSocket frame 允许捕获的最大大小
+- `--proxy-max-json`：允许解析的最大 JSON 体大小
+
+## 使用流程
+
+1. 启动 `codex-viewer`
+2. 在浏览器中进入输入页
+3. 选择工作目录、模型，必要时添加图片或文件
+4. 在输入框中直接输入任务并发送
+5. 在 `request visualization` 中查看：
+   - 原始 request
+   - 最终 response
+   - tool call / tool response
+   - continuation request
+   - protocol chain
+   - terminal 输出
+
+## 这个工具拦截了什么
+
+`codex-viewer` 会在本地启动一层直连代理，把 Codex 的模型请求先导到本地，再转发到上游接口。这样可以捕获：
+
+- session request
+- model request
+- model response
+- tool call
+- tool response
+- continuation request
+- usage / token 统计
+- 错误事件
+- 终端输出流
+
+对于 JSON 请求体，会额外提取核心结构，包括：
+
+- `messages`
+- `input`
+- `instructions`
+- `tool` 上下文
+- `usage`
+
+## 工作区镜像
+
+在某些环境下，Codex CLI 无法直接从包含中文或其他非 ASCII 字符的路径运行。  
+`codex-viewer` 会检测这类情况，并支持自动镜像到 `/tmp/codex-viewer-mirrors/...` 后再运行。
+
+## 本地开发
 
 ```bash
 npm install
 npm test
-npm run analyze -- ./test/fixtures/sample.jsonl
-npm run start -- ./test/fixtures/sample.jsonl
+node bin/codex-viewer.js --port 3789
 ```
 
-## 使用
-
-### 1) 实时监控（推荐）
+如果你只想检查最终发布包内容：
 
 ```bash
-codex-viewer live
+npm run pack:check
 ```
-
-可选参数（多项目根目录）：
-
-```bash
-codex-viewer live --project-root /path/workspace-a /path/workspace-b --model gpt-5.4 --sandbox workspace-write
-```
-
-打开 `http://127.0.0.1:3789` 可实时看到：
-
-- 请求 / 响应
-- 上下文变化
-- token 消耗
-- `agent.md` / skills / tools / 图片多模态事件（取决于 Codex 事件本身是否暴露）
-
-左侧支持：
-
-- 项目入口列表（自动扫描 project root 下的一层项目）
-- 选择当前项目
-- 在页面里直接输入 Prompt 并启动/停止 Codex 任务
-
-说明：
-
-- `live` 模式不依赖 jsonl 文件
-- 数据源是 `codex exec --json` 的标准输出流
-- 当前版本是“通过 `codex-viewer live` 启动新任务并监控”；不附着到已在别处运行的旧会话
-
-### 2) 命令行汇总（离线）
-
-```bash
-codex-viewer analyze /path/to/trace-or-folder
-```
-
-输出摘要统计，可加 `--json` 导出机器可读结果：
-
-```bash
-codex-viewer analyze /path/to/trace --json -o summary.json
-```
-
-### 3) 启动可视化面板（离线）
-
-```bash
-codex-viewer serve /path/to/trace-or-folder --port 3789 --host 127.0.0.1
-```
-
-打开 `http://127.0.0.1:3789` 可查看：
-
-- 概览卡片（事件数、token、时长、文件数）
-- 分类分布
-- token 分布
-- 时间线表格
-- 事件详情 JSON
-
-支持接口：
-
-- `GET /api/summary`
-- `GET /api/events?category=tool_call&q=exec_command&limit=200`
-- `GET /api/events/:id`
-- `POST /api/reload`
-- `GET /api/live/status`（仅 live 模式）
-- `GET /api/projects`（仅 live 模式）
-- `POST /api/projects/select`（仅 live 模式）
-- `POST /api/live/start`（仅 live 模式）
-- `POST /api/live/stop`（仅 live 模式）
-
-## 输入日志格式
-
-兼容：
-
-- `.jsonl` / `.ndjson`（每行一个 JSON 事件）
-- `.json`（对象、数组、或 `{ events: [] }`）
-
-该版本采用“宽松解析 + 规则识别”，尽量兼容不同 trace 形态；如果字段不一致，可在 `src/core/normalize.js` 里扩展规则。
-
-## GitHub 自动化所需权限
-
-要让 Codex 直接帮你创建仓库、推分支、自动开 PR，需要先安装并授权 GitHub App（当前会话里 `installations=[]` 说明尚未安装）。
-
-建议最小权限：
-
-- Repository metadata: `Read`
-- Contents: `Read and write`
-- Pull requests: `Read and write`
-- Issues: `Read`（可选，用于评论/联动）
-
-安装并把目标账号/组织授权后，我就可以继续：
-
-1. 创建远端仓库 `codex-viewer`
-2. 创建分支并提交代码
-3. 自动创建 PR（draft 或 ready）
-4. 提醒你做 CR
 
 ## 发布到 npm
 
-1. 确认包名可用：`npm view codex-viewer`
-2. 登录 npm：`npm login`
-3. 发布：`npm publish --access public`
-
-发布后即可全局安装：
+项目已经准备成可直接发布的 npm CLI 包。正式发布前，建议按下面顺序执行：
 
 ```bash
-npm install -g codex-viewer
+npm login
+npm whoami
+npm run pack:check
+npm publish --access public
 ```
 
-## Roadmap
+如果 `codex-viewer` 这个 unscoped 包名已被占用，建议改成组织作用域，例如：
 
-- 对接真实 Codex 原生事件 schema（减少启发式）
-- token 时序图和调用链图
-- 会话对比（A/B trace diff）
-- PR 评论中的 trace 片段自动链接
+```bash
+@your-scope/codex-viewer
+```
+
+对应安装命令会变成：
+
+```bash
+npm install -g @your-scope/codex-viewer
+```
+
+## 建议在发布前再补一项
+
+如果你希望 npm 包页面中的 README 截图也稳定显示，建议在 `package.json` 里补上实际 GitHub 仓库地址：
+
+- `repository`
+- `homepage`
+- `bugs`
+
+这样 npm 页面能更稳定地解析 README 中的图片与跳转链接。

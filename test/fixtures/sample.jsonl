@@ -1,6 +1,0 @@
-{"timestamp":"2026-03-29T00:00:00Z","type":"request","model":"gpt-5.4","messages":[{"role":"user","content":"请帮我分析日志"}],"usage":{"prompt_tokens":120}}
-{"timestamp":"2026-03-29T00:00:02Z","type":"tool_call","recipient_name":"functions.exec_command","arguments":{"cmd":"ls -la"}}
-{"timestamp":"2026-03-29T00:00:04Z","event":"skill_use","skill":"github:gh-fix-ci","path":"/Users/demo/.codex/skills/gh-fix-ci/SKILL.md"}
-{"timestamp":"2026-03-29T00:00:05Z","role":"assistant","content":[{"type":"text","text":"done"}],"usage":{"completion_tokens":56,"total_tokens":176}}
-{"timestamp":"2026-03-29T00:00:06Z","event":"context_ref","file":"/tmp/agent.md"}
-{"timestamp":"2026-03-29T00:00:07Z","input":[{"content":[{"type":"image","image_url":"https://example.com/demo.png"}]}]}

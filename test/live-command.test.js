@@ -1,23 +1,24 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { buildCodexExecArgs } from '../src/live/command.js';
+import { buildCodexExecArgs, isLikelyTaskText } from '../src/live/command.js';
 
-test('buildCodexExecArgs creates codex exec command with json stream', () => {
+test('buildCodexExecArgs builds expected args', () => {
   const args = buildCodexExecArgs({
-    model: 'gpt-5.4',
+    prompt: 'hello',
+    model: 'gpt-5.3-codex',
     sandbox: 'workspace-write',
     profile: 'default',
     cd: '/tmp/demo',
-    rawArgs: ['--skip-git-repo-check'],
-    prompt: 'hello'
+    skipGitRepoCheck: true,
+    rawArgs: ['--dangerously-bypass-approvals-and-sandbox']
   });
 
   assert.deepEqual(args, [
     'exec',
     '--json',
     '-m',
-    'gpt-5.4',
+    'gpt-5.3-codex',
     '-s',
     'workspace-write',
     '-p',
@@ -25,11 +26,22 @@ test('buildCodexExecArgs creates codex exec command with json stream', () => {
     '-C',
     path.resolve('/tmp/demo'),
     '--skip-git-repo-check',
+    '--dangerously-bypass-approvals-and-sandbox',
     'hello'
   ]);
 });
 
-test('buildCodexExecArgs keeps base args when no options are given', () => {
-  const args = buildCodexExecArgs();
-  assert.deepEqual(args, ['exec', '--json']);
+test('buildCodexExecArgs keeps minimal args', () => {
+  assert.deepEqual(buildCodexExecArgs(), ['exec', '--json']);
+});
+
+test('isLikelyTaskText detects natural-language prompts', () => {
+  assert.equal(isLikelyTaskText('写一个java二分类排序算法'), true);
+  assert.equal(isLikelyTaskText('write a java binary classification ranking algorithm'), true);
+});
+
+test('isLikelyTaskText leaves shell commands untouched', () => {
+  assert.equal(isLikelyTaskText('npm test'), false);
+  assert.equal(isLikelyTaskText('codex exec --json "hello"'), false);
+  assert.equal(isLikelyTaskText('./my-script.sh'), false);
 });
