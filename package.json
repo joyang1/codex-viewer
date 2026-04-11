@@ -1,0 +1,60 @@
+{
+  "name": "@joyang1/codex-viewer",
+  "version": "0.4.0",
+  "description": "Web UI and realtime protocol inspector for Codex CLI with direct proxy capture.",
+  "type": "module",
+  "main": "src/index.js",
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "bin": {
+    "codex-viewer": "bin/codex-viewer.js"
+  },
+  "files": [
+    "bin",
+    "src",
+    "public",
+    "docs",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "start": "node bin/codex-viewer.js",
+    "pack:check": "npm pack --dry-run",
+    "test": "node --test"
+  },
+  "keywords": [
+    "codex",
+    "viewer",
+    "openai",
+    "proxy",
+    "web",
+    "terminal",
+    "realtime"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/joyang1/codex-viewer.git"
+  },
+  "homepage": "https://github.com/joyang1/codex-viewer#readme",
+  "bugs": {
+    "url": "https://github.com/joyang1/codex-viewer/issues"
+  },
+  "preferGlobal": true,
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
+    "commander": "^14.0.0",
+    "express": "^5.1.0",
+    "https-proxy-agent": "^9.0.0",
+    "node-pty": "^1.1.0",
+    "ws": "^8.20.0"
+  }
+}

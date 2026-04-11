@@ -1,0 +1,367 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>codex-viewer</title>
+    <link rel="stylesheet" href="/vendor/xterm/css/xterm.css" />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body data-input-theme="dark">
+    <main class="shell">
+      <section class="workspace-nav">
+        <div class="workspace-nav-head">
+          <div class="brand">
+            <h1>codex-viewer</h1>
+            <p class="sub">Direct Proxy Mode · Realtime Codex Monitor</p>
+          </div>
+          <nav class="status-pills">
+            <span id="socketBadge" class="pill offline">socket: offline</span>
+            <span id="stateBadge" class="pill">state: idle</span>
+            <span id="transportBadge" class="pill">transport: -</span>
+            <span id="proxyBadge" class="pill">proxy: -</span>
+          </nav>
+        </div>
+        <div class="workspace-nav-main">
+          <nav class="app-tabbar" aria-label="top level sections">
+            <button type="button" class="app-tab active" data-app-tab="input">codex input</button>
+            <button type="button" class="app-tab" data-app-tab="visualization">request visualization</button>
+          </nav>
+          <div class="workspace-nav-actions">
+            <button id="newSession" type="button" class="ghost">new session</button>
+            <button id="stop" type="button" class="ghost">stop</button>
+            <button id="clearEvents" type="button" class="ghost">clear events</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="meta">
+        <div class="proxy-line">
+          <span class="meta-label">proxy</span>
+          <span id="proxyText">initializing...</span>
+        </div>
+        <p id="note" class="note">正在连接服务...</p>
+      </section>
+
+      <section class="app-shell">
+        <section class="app-pane input-pane" data-app-pane="input">
+          <section id="inputWorkspace" class="input-workspace" data-input-theme="dark">
+            <aside class="input-sidebar">
+              <div class="input-sidebar-top">
+                <div>
+                  <h2>workspace</h2>
+                  <p class="panel-tip">工作目录与文件夹浏览</p>
+                </div>
+                <button id="inputThemeToggle" type="button" class="ghost mini">theme: dark</button>
+              </div>
+              <div class="input-sidebar-group">
+                <div class="input-sidebar-label">workspace</div>
+                <label class="field workspace-dir-field">
+                  <span>workdir</span>
+                  <input id="workdir" type="text" placeholder="/path/to/project" />
+                </label>
+                <div class="workspace-tree-toolbar">
+                  <span class="input-sidebar-label">folders</span>
+                  <button id="workspaceTreeRefresh" type="button" class="ghost mini">refresh</button>
+                </div>
+                <div id="workspaceTree" class="workspace-tree">
+                  <div class="empty-hint">点击目录查看文件夹结构。</div>
+                </div>
+              </div>
+              <div class="input-sidebar-group threads-group">
+                <div class="threads-head">
+                  <span class="input-sidebar-label">threads</span>
+                  <button id="threadsToggle" type="button" class="ghost mini">expand</button>
+                </div>
+                <div id="threadList" class="thread-list">
+                  <div class="empty-hint">当前还没有线程摘要。</div>
+                </div>
+              </div>
+            </aside>
+
+            <section class="input-main">
+              <header class="input-main-head">
+                <div>
+                  <h2>codex simulation</h2>
+                  <p class="panel-tip">像桌面端一样，在一个会话画布里连续输入并追踪多轮上下文。</p>
+                </div>
+                <label class="field field-compact model-field input-head-model">
+                  <span>model</span>
+                  <input id="model" class="model-hidden-input" type="text" placeholder="gpt-5.3-codex" />
+                  <button id="modelPickerTrigger" type="button" class="model-picker-trigger" aria-haspopup="listbox" aria-expanded="false">
+                    <span id="modelPickerValue">GPT-5.3-Codex</span>
+                    <span class="model-picker-caret" aria-hidden="true">▾</span>
+                  </button>
+                  <div id="modelPickerMenu" class="model-picker-menu" role="listbox" hidden>
+                    <button type="button" class="model-picker-item" data-model-option="gpt-5.4">
+                      <span>GPT-5.4</span>
+                      <span class="model-picker-check" aria-hidden="true">✓</span>
+                    </button>
+                    <button type="button" class="model-picker-item" data-model-option="gpt-5.4-mini">
+                      <span>GPT-5.4-Mini</span>
+                      <span class="model-picker-check" aria-hidden="true">✓</span>
+                    </button>
+                    <button type="button" class="model-picker-item" data-model-option="gpt-5.3-codex">
+                      <span>GPT-5.3-Codex</span>
+                      <span class="model-picker-check" aria-hidden="true">✓</span>
+                    </button>
+                    <button type="button" class="model-picker-item" data-model-option="gpt-5.2">
+                      <span>GPT-5.2</span>
+                      <span class="model-picker-check" aria-hidden="true">✓</span>
+                    </button>
+                  </div>
+                </label>
+              </header>
+
+              <section id="workspaceGuard" class="workspace-guard input-guard" data-state="checking">
+                <div class="guard-copy">
+                  <div class="guard-top">
+                    <span id="workspaceGuardBadge" class="guard-badge">checking</span>
+                    <strong id="workspaceGuardTitle">workspace precheck</strong>
+                  </div>
+                  <p id="workspaceGuardText" class="guard-text">正在检查当前工作目录是否可直接运行 Codex...</p>
+                  <p id="workspaceGuardPath" class="guard-path"></p>
+                </div>
+                <div class="guard-actions">
+                  <button id="mirrorWorkspace" type="button" hidden>mirror to /tmp</button>
+                  <button id="recheckWorkspace" type="button" class="ghost">recheck</button>
+                </div>
+              </section>
+
+              <section class="input-chat-surface">
+                <div id="conversationStatus" class="conversation-status">thread: 0 turns · no compacted context</div>
+                <div id="conversationThread" class="conversation-thread">
+                  <div class="empty-hint">当前还没有多轮对话内容。</div>
+                </div>
+              </section>
+
+              <section class="input-composer-shell">
+                <div id="attachmentList" class="attachment-list">
+                  <div class="empty-hint">当前没有附加图片或文件。</div>
+                </div>
+
+                <div class="composer-card">
+                  <textarea
+                    id="task"
+                    class="composer-input"
+                    rows="5"
+                    placeholder="描述你希望 Codex 在这个项目里完成的任务。支持多行输入，Cmd/Ctrl + Enter 立即发送。"
+                  ></textarea>
+                  <div id="slashHints" class="slash-hints" hidden></div>
+                  <div class="composer-toolbar">
+                    <div class="composer-tools">
+                      <button id="pickAttachments" type="button" class="ghost icon-button" aria-label="add attachments">+</button>
+                      <button id="pickImages" type="button" class="ghost mini">image</button>
+                      <button id="pickFiles" type="button" class="ghost mini">file</button>
+                      <span id="composerHint" class="composer-hint">Cmd/Ctrl + Enter to send</span>
+                    </div>
+
+                    <div class="composer-actions">
+                      <button id="runTask" type="button" class="send-button">send</button>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              <details class="advanced-shell" hidden>
+                <summary>shell command mode</summary>
+                <div class="advanced-shell-body">
+                  <label class="field grow">
+                    <span>command</span>
+                    <input id="command" type="text" placeholder="shell command only, e.g. codex exec --json '...'" />
+                  </label>
+                  <div class="actions">
+                    <button id="start" type="button" class="ghost">run shell command</button>
+                  </div>
+                </div>
+              </details>
+
+              <input id="attachmentInput" type="file" multiple hidden />
+              <input id="imageInput" type="file" accept="image/*" multiple hidden />
+              <input id="fileInput" type="file" multiple hidden />
+            </section>
+          </section>
+        </section>
+
+        <section class="app-pane visualization-pane" data-app-pane="visualization" hidden>
+          <section class="visualization-frame">
+            <section class="stats-strip">
+              <div class="stat-cell">events <strong id="statEvents">0</strong></div>
+              <div class="stat-cell">requests <strong id="statRequests">0</strong></div>
+              <div class="stat-cell">responses <strong id="statResponses">0</strong></div>
+              <div class="stat-cell">tools <strong id="statTools">0</strong></div>
+              <div class="stat-cell">errors <strong id="statErrors">0</strong></div>
+              <div class="stat-cell">network <strong id="statNetwork">0</strong></div>
+              <div class="stat-cell">input <strong id="statInputTokens">0</strong></div>
+              <div class="stat-cell">cached <strong id="statCachedTokens">0</strong></div>
+              <div class="stat-cell">output <strong id="statOutputTokens">0</strong></div>
+            </section>
+
+            <section class="viewer-shell">
+              <nav class="viewer-tabbar" aria-label="visualization sections">
+                <button type="button" class="viewer-tab active" data-view-tab="request">request related</button>
+                <button type="button" class="viewer-tab" data-view-tab="timeline">timeline</button>
+                <button type="button" class="viewer-tab" data-view-tab="terminal">terminal</button>
+              </nav>
+
+              <section class="viewer-pane" data-view-pane="request">
+                <section class="panel detail-panel">
+                  <div class="panel-head">
+                    <div>
+                      <h2>inspector</h2>
+                      <p class="panel-tip">把请求、响应、多轮工具调用拆成更可读的结构卡片。</p>
+                    </div>
+                  </div>
+                  <nav class="detail-tabbar" aria-label="inspector sections">
+                    <button type="button" class="detail-tab active" data-detail-tab="overview">overview</button>
+                    <button type="button" class="detail-tab" data-detail-tab="request">request</button>
+                    <button type="button" class="detail-tab" data-detail-tab="response">response</button>
+                    <button type="button" class="detail-tab" data-detail-tab="protocol">protocol</button>
+                    <button type="button" class="detail-tab" data-detail-tab="json">json</button>
+                  </nav>
+                  <div class="detail-scroll">
+                    <section class="inspect-card inspect-pane" data-detail-pane="overview">
+                      <div id="eventHero" class="event-hero">选择左侧事件查看结构化信息。</div>
+                      <div id="eventHighlights" class="hero-highlights">
+                        <div class="empty-hint">先从左侧选择一个事件。</div>
+                      </div>
+                    </section>
+
+                    <section class="inspect-card inspect-pane" data-detail-pane="overview">
+                      <h3>summary</h3>
+                      <dl id="eventFacts" class="fact-grid">
+                        <div class="fact-empty">请选择左侧事件。</div>
+                      </dl>
+                    </section>
+
+                    <section class="inspect-card inspect-pane" data-detail-pane="request">
+                      <div class="section-head">
+                        <h3>request</h3>
+                        <p class="panel-tip">prompt、模型、附件、入口命令</p>
+                      </div>
+                      <div id="requestOverview" class="request-overview">
+                        <div class="empty-hint">请选择左侧事件。</div>
+                      </div>
+                    </section>
+
+                    <section class="inspect-card inspect-pane" data-detail-pane="response">
+                      <div class="section-head">
+                        <h3>response flow</h3>
+                        <p class="panel-tip">assistant 输出与多轮工具调用</p>
+                      </div>
+                      <div id="responseFlow" class="response-flow">
+                        <div class="empty-hint">当前还没有可展示的 response flow。</div>
+                      </div>
+                    </section>
+
+                    <section class="inspect-card inspect-pane" data-detail-pane="protocol">
+                      <div class="section-head">
+                        <h3>protocol chain</h3>
+                        <p class="panel-tip">raw request -> tool call -> tool response -> continuation request -> final response</p>
+                      </div>
+                      <div id="protocolFlow" class="protocol-flow">
+                        <div class="empty-hint">当前还没有可展示的 protocol chain。</div>
+                      </div>
+                    </section>
+
+                    <section class="inspect-card inspect-pane" data-detail-pane="overview">
+                      <h3>message body</h3>
+                      <div id="eventMessages" class="message-list">
+                        <div class="empty-hint">当前事件没有结构化 message body。</div>
+                      </div>
+                    </section>
+
+                    <section class="inspect-card dual inspect-pane" data-detail-pane="json">
+                      <div>
+                        <h3>headers</h3>
+                        <div id="eventHeaders" class="json-viewer">No headers captured.</div>
+                      </div>
+                      <div>
+                        <h3>payload preview</h3>
+                        <div id="eventPayload" class="json-viewer">No payload preview.</div>
+                      </div>
+                    </section>
+
+                    <section class="inspect-card inspect-pane" data-detail-pane="json">
+                      <h3>raw event json</h3>
+                      <div id="eventDetail" class="json-viewer">选择左侧事件查看结构化 JSON。</div>
+                    </section>
+                  </div>
+                  <div class="panel-head">
+                    <h2>session status</h2>
+                  </div>
+                  <div id="status" class="json-viewer">loading...</div>
+                </section>
+              </section>
+
+              <section class="viewer-pane" data-view-pane="timeline" hidden>
+                <section class="panel timeline-panel">
+                  <div class="panel-head">
+                    <div>
+                      <h2>timeline</h2>
+                      <p class="panel-tip">starts at <code>session.request</code>, then shows proxied requests, responses, tools, and model events</p>
+                    </div>
+                    <div class="filter-row">
+                      <button data-filter="all" class="filter active" type="button">all</button>
+                      <button data-filter="request" class="filter" type="button">request</button>
+                      <button data-filter="response" class="filter" type="button">response</button>
+                      <button data-filter="model" class="filter" type="button">model</button>
+                      <button data-filter="tool" class="filter" type="button">tool</button>
+                      <button data-filter="usage" class="filter" type="button">usage</button>
+                      <button data-filter="network" class="filter" type="button">network</button>
+                      <button data-filter="error" class="filter" type="button">error</button>
+                    </div>
+                  </div>
+                  <ul id="eventList" class="event-list"></ul>
+                </section>
+              </section>
+
+              <section class="viewer-pane" data-view-pane="terminal" hidden>
+                <section class="panel terminal-panel">
+                  <div class="panel-head">
+                    <h2>terminal</h2>
+                    <p class="panel-tip">input is streamed directly to codex process</p>
+                  </div>
+                  <div id="terminal"></div>
+                </section>
+              </section>
+            </section>
+          </section>
+        </section>
+      </section>
+    </main>
+
+    <div id="jsonModal" class="json-modal" hidden>
+      <div id="jsonModalBackdrop" class="json-modal-backdrop"></div>
+      <section class="json-modal-dialog">
+        <header class="json-modal-head">
+          <div>
+            <h2 id="jsonModalTitle">json viewer</h2>
+            <p id="jsonModalMeta" class="panel-tip">structured tree view</p>
+          </div>
+          <div class="json-modal-actions">
+            <button id="jsonModalScrollTop" type="button" class="ghost">scroll top</button>
+            <button id="jsonModalViewJson" type="button" class="ghost">view json</button>
+            <button id="jsonModalCopyJson" type="button" class="ghost">copy json</button>
+            <button id="jsonModalDownloadJson" type="button" class="ghost">download json</button>
+            <button id="jsonModalScrollBottom" type="button" class="ghost">scroll bottom</button>
+            <button id="jsonModalCollapse" type="button" class="ghost">collapse all</button>
+            <button id="jsonModalExpand" type="button" class="ghost">expand all</button>
+            <button id="jsonModalClose" type="button">close</button>
+          </div>
+        </header>
+        <div id="jsonModalScroll" class="json-modal-scroll" tabindex="0">
+          <div id="jsonModalBody" class="json-viewer json-modal-body"></div>
+        </div>
+        <footer class="json-modal-foot">
+          <span id="jsonModalScrollTopValue">scrollTop: 0</span>
+          <span id="jsonModalClientHeightValue">clientHeight: 0</span>
+          <span id="jsonModalScrollHeightValue">scrollHeight: 0</span>
+          <span id="jsonModalScrollPercentValue">progress: 0%</span>
+        </footer>
+      </section>
+    </div>
+
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

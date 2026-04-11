@@ -1,0 +1,64 @@
+<svg width="1400" height="860" viewBox="0 0 1400 860" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <rect width="1400" height="860" rx="28" fill="#0A0F15"/>
+  <rect x="18" y="18" width="1364" height="824" rx="24" fill="#10161F" stroke="#273344"/>
+  <rect x="42" y="42" width="1316" height="86" rx="20" fill="#111A24" stroke="#273344"/>
+  <text x="72" y="80" fill="#F2F7FE" font-family="monospace" font-size="28" font-weight="700">json viewer</text>
+  <text x="72" y="108" fill="#93A5BB" font-family="monospace" font-size="18">formatted json view · collapsible tree</text>
+  <rect x="952" y="56" width="132" height="34" rx="17" fill="#1C2835" stroke="#334458"/>
+  <text x="980" y="78" fill="#DDE8F6" font-family="monospace" font-size="16">view tree</text>
+  <rect x="1098" y="56" width="118" height="34" rx="17" fill="#1C2835" stroke="#334458"/>
+  <text x="1130" y="78" fill="#DDE8F6" font-family="monospace" font-size="16">copy json</text>
+  <rect x="1230" y="56" width="100" height="34" rx="17" fill="#0E5A2F"/>
+  <text x="1256" y="78" fill="#F3FFF8" font-family="monospace" font-size="16">close</text>
+  <rect x="42" y="148" width="1316" height="674" rx="22" fill="#0A0D12" stroke="#273344"/>
+  <text x="70" y="196" fill="#98A9BC" font-family="monospace" font-size="18">{</text>
+  <text x="94" y="196" fill="#8FB2FF" font-family="monospace" font-size="18">"session_request"</text>
+  <text x="286" y="196" fill="#A7B5C7" font-family="monospace" font-size="18">: {</text>
+  <text x="364" y="196" fill="#93A5BB" font-family="monospace" font-size="14">18 keys</text>
+  <text x="70" y="236" fill="#7E90A5" font-family="monospace" font-size="18">▾</text>
+  <text x="94" y="236" fill="#8FB2FF" font-family="monospace" font-size="18">"payload"</text>
+  <text x="204" y="236" fill="#A7B5C7" font-family="monospace" font-size="18">: {</text>
+  <text x="282" y="236" fill="#93A5BB" font-family="monospace" font-size="14">9 keys</text>
+  <line x1="78" y1="250" x2="78" y2="604" stroke="#334252" stroke-dasharray="5 5"/>
+  <text x="110" y="276" fill="#8FB2FF" font-family="monospace" font-size="18">"mode"</text>
+  <text x="190" y="276" fill="#A7B5C7" font-family="monospace" font-size="18">: </text>
+  <text x="212" y="276" fill="#8BE38F" font-family="monospace" font-size="18">"task"</text>
+  <text x="70" y="316" fill="#7E90A5" font-family="monospace" font-size="18">▾</text>
+  <text x="110" y="316" fill="#8FB2FF" font-family="monospace" font-size="18">"conversation"</text>
+  <text x="254" y="316" fill="#A7B5C7" font-family="monospace" font-size="18">: {</text>
+  <text x="332" y="316" fill="#93A5BB" font-family="monospace" font-size="14">2 keys</text>
+  <line x1="102" y1="330" x2="102" y2="548" stroke="#334252" stroke-dasharray="5 5"/>
+  <text x="134" y="356" fill="#7E90A5" font-family="monospace" font-size="18">▾</text>
+  <text x="158" y="356" fill="#8FB2FF" font-family="monospace" font-size="18">"turns"</text>
+  <text x="246" y="356" fill="#A7B5C7" font-family="monospace" font-size="18">: [</text>
+  <text x="316" y="356" fill="#93A5BB" font-family="monospace" font-size="14">3 items</text>
+  <line x1="134" y1="370" x2="134" y2="516" stroke="#334252" stroke-dasharray="5 5"/>
+  <text x="166" y="396" fill="#7E90A5" font-family="monospace" font-size="18">▸</text>
+  <text x="190" y="396" fill="#8FB2FF" font-family="monospace" font-size="18">0</text>
+  <text x="210" y="396" fill="#A7B5C7" font-family="monospace" font-size="18">: { </text>
+  <text x="246" y="396" fill="#8FB2FF" font-family="monospace" font-size="18">"user"</text>
+  <text x="314" y="396" fill="#A7B5C7" font-family="monospace" font-size="18">: </text>
+  <text x="336" y="396" fill="#8BE38F" font-family="monospace" font-size="18">"你好，上海今天天气怎么样？"</text>
+  <text x="684" y="396" fill="#A7B5C7" font-family="monospace" font-size="18">, ... }</text>
+  <text x="166" y="436" fill="#7E90A5" font-family="monospace" font-size="18">▸</text>
+  <text x="190" y="436" fill="#8FB2FF" font-family="monospace" font-size="18">1</text>
+  <text x="210" y="436" fill="#A7B5C7" font-family="monospace" font-size="18">: { </text>
+  <text x="246" y="436" fill="#8FB2FF" font-family="monospace" font-size="18">"user"</text>
+  <text x="314" y="436" fill="#A7B5C7" font-family="monospace" font-size="18">: </text>
+  <text x="336" y="436" fill="#8BE38F" font-family="monospace" font-size="18">"你是谁？"</text>
+  <text x="470" y="436" fill="#A7B5C7" font-family="monospace" font-size="18">, ... }</text>
+  <text x="166" y="476" fill="#7E90A5" font-family="monospace" font-size="18">▾</text>
+  <text x="190" y="476" fill="#8FB2FF" font-family="monospace" font-size="18">2</text>
+  <text x="210" y="476" fill="#A7B5C7" font-family="monospace" font-size="18">: {</text>
+  <line x1="166" y1="490" x2="166" y2="604" stroke="#334252" stroke-dasharray="5 5"/>
+  <text x="198" y="516" fill="#8FB2FF" font-family="monospace" font-size="18">"user"</text>
+  <text x="266" y="516" fill="#A7B5C7" font-family="monospace" font-size="18">: </text>
+  <text x="288" y="516" fill="#8BE38F" font-family="monospace" font-size="18">"你是谁？"</text>
+  <text x="198" y="556" fill="#8FB2FF" font-family="monospace" font-size="18">"assistant"</text>
+  <text x="314" y="556" fill="#A7B5C7" font-family="monospace" font-size="18">: </text>
+  <text x="336" y="556" fill="#8BE38F" font-family="monospace" font-size="18">"我是 Codex，在这个项目中协助你编码..."</text>
+  <text x="166" y="596" fill="#A7B5C7" font-family="monospace" font-size="18">}</text>
+  <text x="134" y="636" fill="#A7B5C7" font-family="monospace" font-size="18">]</text>
+  <text x="102" y="676" fill="#A7B5C7" font-family="monospace" font-size="18">}</text>
+  <text x="70" y="716" fill="#A7B5C7" font-family="monospace" font-size="18">}</text>
+</svg>
