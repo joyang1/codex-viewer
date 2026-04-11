@@ -38,7 +38,7 @@
 ### 全局安装
 
 ```bash
-npm install -g codex-viewer
+npm install -g @joyang1/codex-viewer
 ```
 
 安装完成后可直接运行：
@@ -50,7 +50,7 @@ codex-viewer --port 3789
 ### 免安装快速运行
 
 ```bash
-npx codex-viewer --port 3789
+npx @joyang1/codex-viewer --port 3789
 ```
 
 ## 前置条件
@@ -161,6 +161,23 @@ node bin/codex-viewer.js --port 3789
 npm run pack:check
 ```
 
+## 协作与 PR 流程
+
+仓库已经补了一套可直接执行的协作流程：
+
+- PR 流程说明：[`CONTRIBUTING.md`](./CONTRIBUTING.md)
+- PR 模板：[`./.github/pull_request_template.md`](./.github/pull_request_template.md)
+
+推荐流程：
+
+1. 从 `main` 拉最新代码
+2. 新建功能分支，例如 `codex/feature-name`
+3. 开发完成后先执行：
+   - `npm test`
+   - `npm run pack:check`
+4. 推送分支并创建 Draft PR
+5. CR 通过后再合并到 `main`
+
 ## 发布到 npm
 
 项目已经准备成可直接发布的 npm CLI 包。正式发布前，建议按下面顺序执行：
@@ -172,16 +189,16 @@ npm run pack:check
 npm publish --access public
 ```
 
-如果 `codex-viewer` 这个 unscoped 包名已被占用，建议改成组织作用域，例如：
+当前仓库默认使用作用域包名：
 
 ```bash
-@your-scope/codex-viewer
+@joyang1/codex-viewer
 ```
 
 对应安装命令会变成：
 
 ```bash
-npm install -g @your-scope/codex-viewer
+npm install -g @joyang1/codex-viewer
 ```
 
 ## 建议在发布前再补一项
