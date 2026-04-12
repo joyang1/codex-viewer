@@ -38,7 +38,7 @@
 ### 全局安装
 
 ```bash
-npm install -g @tommy94/codex-viewer
+npm install -g @tommyyang94/codex-viewer
 ```
 
 安装完成后可直接运行：
@@ -50,7 +50,7 @@ codex-viewer --port 3789
 ### 免安装快速运行
 
 ```bash
-npx @tommy94/codex-viewer --port 3789
+npx @tommyyang94/codex-viewer --port 3789
 ```
 
 ## 前置条件
@@ -197,7 +197,7 @@ npm run pack:check
 发布前需要先在 npm 包设置里配置 Trusted Publisher：
 
 1. 打开 npm 上的包设置页面
-2. 打开包 `@tommy94/codex-viewer`
+2. 打开包 `@tommyyang94/codex-viewer`
 3. 进入 `Trusted Publisher`
 4. 选择 `GitHub Actions`
 5. 填入：
@@ -241,13 +241,13 @@ npm publish --access public --otp=<6-digit-code>
 当前仓库默认使用作用域包名：
 
 ```bash
-@tommy94/codex-viewer
+@tommyyang94/codex-viewer
 ```
 
 对应安装命令会变成：
 
 ```bash
-npm install -g @tommy94/codex-viewer
+npm install -g @tommyyang94/codex-viewer
 ```
 
 ## 建议在发布前再补一项
