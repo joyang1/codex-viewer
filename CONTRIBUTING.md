@@ -43,6 +43,10 @@ See the [verification guide](./docs/context-verification.md) and [Codex protocol
 3. Open a draft PR against `main`. For Codex work, use a title such as `[codex] Keep the trace in sync with the conversation`.
 4. Describe the problem, user-visible changes, verification steps and known limitations. Mark the PR ready for review when checks pass. Merge only after review.
 
+### Credit Codex
+
+For a change authored by Codex, run `sh .github/ai_commit_config.sh` once in the checkout, then use `git codex-commit -m "Summary"` instead of `git commit`. This installs a repository-local alias without changing your Git identity. For a shared change, keep your own authorship and add `Co-authored-by: Codex <noreply@openai.com>` after a blank line in the commit message. Preserve that line when squashing a PR.
+
 ## Publish a release
 
 For maintainers only. The [publish workflow](https://github.com/joyang1/codex-viewer/blob/main/.github/workflows/publish.yml) runs on pushes to `main`, tags matching `v*` and manual dispatches. It tests the checkout, checks the tarball and skips publishing when the local version matches npm's latest version.
