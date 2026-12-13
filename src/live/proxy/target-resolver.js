@@ -105,10 +105,14 @@ export function injectCodexBaseUrl(command, baseUrl) {
   }
 
   const configs = [];
-  if (!trimmed.includes('openai_base_url')) {
+  // Only CLI options count: mentioning a config key in a prompt must not bypass capture.
+  const tokens = (rest.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) || []).map(normalizeCommandToken);
+  const hasConfig = (key) => tokens.some((token, index) =>
+    ((token === '-c' || token === '--config') && tokens[index + 1]?.startsWith(`${key}=`)) || token.startsWith(`--config=${key}=`));
+  if (!hasConfig('openai_base_url')) {
     configs.push(`-c openai_base_url='"${baseUrl}"'`);
   }
-  if (!trimmed.includes('chatgpt_base_url')) {
+  if (!hasConfig('chatgpt_base_url')) {
     configs.push(`-c chatgpt_base_url='"${baseUrl}"'`);
   }
   if (configs.length === 0) {

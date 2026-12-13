@@ -2,25 +2,30 @@
 
 import process from 'node:process';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { Command } from 'commander';
 import { startServer } from '../src/live-server.js';
+import { DEFAULT_MAX_BODY_BYTES, DEFAULT_MAX_WS_BYTES, DEFAULT_MAX_JSON_BYTES } from '../src/live/proxy/constants.js';
 
+const { version } = createRequire(import.meta.url)('../package.json');
 const program = new Command();
 
 program
   .name('codex-viewer')
   .description('Direct-proxy web viewer for Codex CLI')
-  .version('0.4.0');
+  .version(version);
 
 program
   .option('-p, --port <port>', 'server port', '3789')
   .option('-H, --host <host>', 'server host', '127.0.0.1')
-  .option('--codex-bin <path>', 'codex executable path', 'codex')
-  .option('--max-events <n>', 'max buffered structured events', '3000')
+  .option('--codex-bin <path>', 'codex executable path (default: app runtime when available, otherwise PATH)')
+  .option('--max-events <n>', 'soft event budget (context evidence is never evicted)', '3000')
+  .option('--capture-file <path>', 'private capture checkpoint (default: .codex-viewer/capture-<port>.json)')
+  .option('--no-persist-capture', 'keep capture in memory only; do not save or restore it')
   .option('--proxy-port <port>', 'direct proxy listen port (0 = random free port)', '0')
-  .option('--proxy-max-body <bytes>', 'max captured body bytes per request/response', String(512 * 1024))
-  .option('--proxy-max-ws <bytes>', 'max captured websocket frame bytes', String(128 * 1024))
-  .option('--proxy-max-json <bytes>', 'max parsed json bytes per payload', String(256 * 1024))
+  .option('--proxy-max-body <bytes>', 'max captured body bytes per request/response', String(DEFAULT_MAX_BODY_BYTES))
+  .option('--proxy-max-ws <bytes>', 'max captured websocket frame bytes', String(DEFAULT_MAX_WS_BYTES))
+  .option('--proxy-max-json <bytes>', 'max parsed json bytes per payload', String(DEFAULT_MAX_JSON_BYTES))
   .option('-C, --cd <dir>', 'default working directory')
   .action(async (options) => {
     const port = Number.parseInt(options.port, 10);
@@ -40,17 +45,17 @@ program
       throw new Error(`Invalid proxy-port: ${options.proxyPort}`);
     }
 
-    const proxyMaxBodyBytes = Number.parseInt(String(options.proxyMaxBody || 512 * 1024), 10);
+    const proxyMaxBodyBytes = Number.parseInt(String(options.proxyMaxBody || DEFAULT_MAX_BODY_BYTES), 10);
     if (!Number.isFinite(proxyMaxBodyBytes) || proxyMaxBodyBytes < 4096) {
       throw new Error(`Invalid proxy-max-body: ${options.proxyMaxBody}`);
     }
 
-    const proxyMaxWsBytes = Number.parseInt(String(options.proxyMaxWs || 128 * 1024), 10);
+    const proxyMaxWsBytes = Number.parseInt(String(options.proxyMaxWs || DEFAULT_MAX_WS_BYTES), 10);
     if (!Number.isFinite(proxyMaxWsBytes) || proxyMaxWsBytes < 1024) {
       throw new Error(`Invalid proxy-max-ws: ${options.proxyMaxWs}`);
     }
 
-    const proxyMaxJsonBytes = Number.parseInt(String(options.proxyMaxJson || 256 * 1024), 10);
+    const proxyMaxJsonBytes = Number.parseInt(String(options.proxyMaxJson || DEFAULT_MAX_JSON_BYTES), 10);
     if (!Number.isFinite(proxyMaxJsonBytes) || proxyMaxJsonBytes < 1024) {
       throw new Error(`Invalid proxy-max-json: ${options.proxyMaxJson}`);
     }
@@ -62,6 +67,7 @@ program
         codexBin: options.codexBin,
         workdir,
         maxEvents,
+        captureFile: options.persistCapture === false ? null : path.resolve(options.captureFile || path.join(workdir, '.codex-viewer', `capture-${port}.json`)),
         proxy: true,
         proxyPort,
         proxyMaxBodyBytes,
@@ -84,6 +90,7 @@ program
         service.stopRunner();
         service.closeSockets();
         await service.stopProxy?.();
+        if (await service.flushCapture?.() === false) console.error('Failed to checkpoint capture; export the in-memory snapshot before closing.');
         service.server.close(() => resolve());
       }
 

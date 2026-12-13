@@ -4,16 +4,20 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>codex-viewer</title>
+    <link id="appFavicon" rel="icon" type="image/png" href="/assets/codex-light.png" />
     <link rel="stylesheet" href="/vendor/xterm/css/xterm.css" />
     <link rel="stylesheet" href="/styles.css" />
+    <link rel="stylesheet" href="/workbench.css" />
+    <link rel="stylesheet" href="/context-workbench.css" />
+    <link rel="stylesheet" href="/i18n.css" />
   </head>
   <body data-input-theme="dark">
     <main class="shell">
       <section class="workspace-nav">
         <div class="workspace-nav-head">
           <div class="brand">
-            <h1>codex-viewer</h1>
-            <p class="sub">Direct Proxy Mode · Realtime Codex Monitor</p>
+            <h1><img id="codexIcon" src="/assets/codex-light.png" alt="" width="32" height="32" /><span>Codex <b>Viewer</b></span></h1>
+            <p class="sub" data-i18n="nav.subtitle">本地工作台 / 请求与执行追踪</p>
           </div>
           <nav class="status-pills">
             <span id="socketBadge" class="pill offline">socket: offline</span>
@@ -23,14 +27,28 @@
           </nav>
         </div>
         <div class="workspace-nav-main">
-          <nav class="app-tabbar" aria-label="top level sections">
-            <button type="button" class="app-tab active" data-app-tab="input">codex input</button>
-            <button type="button" class="app-tab" data-app-tab="visualization">request visualization</button>
+          <nav class="app-tabbar" aria-label="top level sections" data-i18n-aria-label="nav.sections">
+            <button type="button" class="app-tab active" data-app-tab="input"><svg class="sidebar-icon" aria-hidden="true" viewBox="0 0 20 20"><path d="M5 3h10a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H8l-5 3V5a2 2 0 0 1 2-2Z"/><path d="M7 7h6m-6 4h4"/></svg><span data-i18n="nav.workspace">对话工作区</span></button>
+            <button type="button" class="app-tab" data-app-tab="visualization"><svg class="sidebar-icon" aria-hidden="true" viewBox="0 0 20 20"><path d="M1 10h4l3-7 4 14 3-7h4"/></svg><span data-i18n="nav.trace">请求追踪</span></button>
           </nav>
           <div class="workspace-nav-actions">
-            <button id="newSession" type="button" class="ghost">new session</button>
-            <button id="stop" type="button" class="ghost">stop</button>
-            <button id="clearEvents" type="button" class="ghost">clear events</button>
+            <details id="proxyConnect" class="proxy-connect">
+              <summary><span id="proxyIndicator" data-i18n="proxy.offline">代理未连接</span></summary>
+              <div class="proxy-panel">
+                <strong data-i18n="proxy.title">接入原生 Codex · 只代理，不重写上下文</strong>
+                <p data-i18n="proxy.help">在项目终端运行此命令，继续使用原生 Codex；在“请求追踪”查看它实际发送的上下文。不会修改全局配置，也不会自动接管已打开的桌面会话。</p>
+                <code id="proxyConnectCommand">正在读取代理地址…</code>
+                <button id="copyProxyCommand" type="button" data-i18n="proxy.copy" disabled>复制接入命令</button>
+                <span id="proxyCopyStatus" role="status"></span>
+              </div>
+            </details>
+            <button id="inputThemeToggle" type="button" class="ghost mini">主题：跟随系统</button>
+            <button id="languageToggle" type="button" class="ghost mini" aria-label="Switch to English" title="Switch to English" lang="en">EN</button>
+            <button id="newSession" type="button" class="ghost"><svg class="sidebar-icon" aria-hidden="true" viewBox="0 0 20 20"><path d="M10 3v14M3 10h14"/></svg><span data-i18n="session.new">新建对话</span></button>
+            <details class="workspace-more"><summary aria-label="更多操作" data-i18n-aria-label="nav.more">···</summary><div>
+              <button id="stop" type="button" class="ghost">停止任务</button>
+              <button id="clearEvents" type="button" class="ghost" data-i18n="session.clear">清空视图</button>
+            </div></details>
           </div>
         </div>
       </section>
@@ -42,101 +60,102 @@
         </div>
         <p id="note" class="note">正在连接服务...</p>
       </section>
+      <p id="captureNotice" class="capture-notice" role="status" hidden></p>
 
+      <section id="runAlert" class="run-alert" role="alert" hidden>
+        <div><strong data-i18n="run.failed">本次请求失败</strong><p id="runAlertMessage"></p><p id="runAlertHint"></p></div>
+        <button id="fixRunModel" type="button" class="ghost" data-i18n="run.adjustModel">调整模型</button>
+      </section>
       <section class="app-shell">
         <section class="app-pane input-pane" data-app-pane="input">
-          <section id="inputWorkspace" class="input-workspace" data-input-theme="dark">
+          <section id="inputWorkspace" class="input-workspace" data-input-theme="dark" data-empty="true">
             <aside class="input-sidebar">
-              <div class="input-sidebar-top">
-                <div>
-                  <h2>workspace</h2>
-                  <p class="panel-tip">工作目录与文件夹浏览</p>
-                </div>
-                <button id="inputThemeToggle" type="button" class="ghost mini">theme: dark</button>
-              </div>
-              <div class="input-sidebar-group">
-                <div class="input-sidebar-label">workspace</div>
-                <label class="field workspace-dir-field">
-                  <span>workdir</span>
-                  <input id="workdir" type="text" placeholder="/path/to/project" />
-                </label>
-                <div class="workspace-tree-toolbar">
-                  <span class="input-sidebar-label">folders</span>
-                  <button id="workspaceTreeRefresh" type="button" class="ghost mini">refresh</button>
-                </div>
-                <div id="workspaceTree" class="workspace-tree">
-                  <div class="empty-hint">点击目录查看文件夹结构。</div>
-                </div>
-              </div>
-              <div class="input-sidebar-group threads-group">
-                <div class="threads-head">
-                  <span class="input-sidebar-label">threads</span>
-                  <button id="threadsToggle" type="button" class="ghost mini">expand</button>
-                </div>
-                <div id="threadList" class="thread-list">
-                  <div class="empty-hint">当前还没有线程摘要。</div>
-                </div>
-              </div>
+              <details class="workspace-directory" open><summary data-i18n="project.directory">项目与会话</summary><div class="workspace-directory-content">
+                <details class="project-settings" id="projectSettings">
+                  <summary title="查看或更改项目目录" data-i18n-title="project.settings">
+                    <svg class="sidebar-icon" aria-hidden="true" viewBox="0 0 20 20"><path d="M2.5 5.5h5l2 2h8v8a1 1 0 0 1-1 1h-13a1 1 0 0 1-1-1z"/></svg>
+                    <span class="project-summary"><small data-i18n="project.current">当前项目</small><strong id="projectName">选择项目</strong></span>
+                    <svg class="sidebar-icon project-chevron" aria-hidden="true" viewBox="0 0 20 20"><path d="m7 8 3 3 3-3"/></svg>
+                  </summary>
+                  <div class="project-settings-body">
+                    <input id="workdir" type="hidden" />
+                    <div class="project-path-actions">
+                      <button id="openProjectDirectory" type="button" aria-haspopup="dialog" aria-controls="projectPicker"><svg class="sidebar-icon" aria-hidden="true" viewBox="0 0 20 20"><path d="M2.5 15.5V5h5l2 2h7v2M3 16h12l3-7H6z"/></svg><span data-i18n="project.open">打开文件夹</span></button>
+                      <button id="copyProjectPath" type="button"><svg class="sidebar-icon" aria-hidden="true" viewBox="0 0 20 20"><rect x="6" y="6" width="11" height="11" rx="2"/><path d="M13 6V3H3v10h3"/></svg><span data-i18n="project.copy">复制路径</span></button>
+                    </div>
+                    <p id="projectPathStatus" role="status">选择文件夹后，后续任务将在该目录执行。</p>
+                  </div>
+                </details>
+                <nav class="sidebar-inspect-nav" aria-label="分析入口" data-i18n-aria-label="project.analysis">
+                  <button type="button" data-sidebar-view="request"><svg class="sidebar-icon" aria-hidden="true" viewBox="0 0 20 20"><path d="M3 4h14M3 10h14M3 16h14M7 4v12"/></svg><span data-i18n="trace.context">上下文结构</span><span class="sidebar-shortcut" aria-hidden="true">↗</span></button>
+                  <button type="button" data-sidebar-view="timeline"><svg class="sidebar-icon" aria-hidden="true" viewBox="0 0 20 20"><path d="M5 3v14m4-12h8m-8 5h8m-8 5h8"/><circle cx="5" cy="5" r="1"/><circle cx="5" cy="10" r="1"/><circle cx="5" cy="15" r="1"/></svg><span data-i18n="trace.events">原始事件</span></button>
+                  <button type="button" data-sidebar-view="terminal"><svg class="sidebar-icon" aria-hidden="true" viewBox="0 0 20 20"><path d="m3 5 5 5-5 5m8 0h6"/></svg><span data-i18n="trace.terminal">终端输出</span></button>
+                </nav>
+                <section class="session-navigation" aria-labelledby="sessionNavTitle">
+                  <div class="session-nav-head"><h2 id="sessionNavTitle">当前会话</h2><span id="sessionTurnCount">0 轮</span></div>
+                  <nav id="threadList" class="thread-list" aria-label="会话消息目录"></nav>
+                  <button id="threadsToggle" type="button" class="session-show-all" aria-controls="threadList" hidden>显示全部轮次</button>
+                </section>
+                <section class="session-history" aria-labelledby="historyTitle">
+                  <div class="session-nav-head"><h2 id="historyTitle" data-i18n="history.title">历史会话</h2><span id="historyCount">0</span></div>
+                  <nav id="historyList" class="history-list" aria-label="历史会话" data-i18n-aria-label="history.title" translate="no"></nav>
+                </section>
+                <details class="project-files">
+                  <summary><svg class="sidebar-icon" aria-hidden="true" viewBox="0 0 20 20"><path d="M2.5 5.5h5l2 2h8v8a1 1 0 0 1-1 1h-13a1 1 0 0 1-1-1z"/></svg><span data-i18n="project.files">文件目录</span></summary>
+                  <div class="workspace-tree-toolbar"><span id="workspaceTreeCount">正在读取…</span><div class="workspace-tree-actions"><button id="workspaceTreeCollapse" type="button" class="sidebar-refresh" aria-label="收起目录" title="收起目录" aria-controls="workspaceTree" aria-expanded="true"><svg class="sidebar-icon" aria-hidden="true" viewBox="0 0 20 20"><path d="M5 5V3h12v12h-2M3 7h10v10H3zm3 5h4"/></svg></button><button id="workspaceTreeRefresh" type="button" class="sidebar-refresh" aria-label="刷新文件目录" title="刷新文件目录"><svg class="sidebar-icon" aria-hidden="true" viewBox="0 0 20 20"><path d="M16 7a6 6 0 1 0 .2 5M16 3v4h-4"/></svg></button></div></div>
+                  <nav id="workspaceTree" class="workspace-tree" aria-label="项目文件目录"><div class="empty-hint">正在读取项目目录。</div></nav>
+                  <p id="workspaceTreeSelection" class="workspace-tree-selection" role="status">展开目录，选择文件可查看相对路径。</p>
+                </details>
+              </div></details>
             </aside>
 
             <section class="input-main">
               <header class="input-main-head">
-                <div>
-                  <h2>codex simulation</h2>
-                  <p class="panel-tip">像桌面端一样，在一个会话画布里连续输入并追踪多轮上下文。</p>
-                </div>
-                <label class="field field-compact model-field input-head-model">
-                  <span>model</span>
-                  <input id="model" class="model-hidden-input" type="text" placeholder="gpt-5.3-codex" />
-                  <button id="modelPickerTrigger" type="button" class="model-picker-trigger" aria-haspopup="listbox" aria-expanded="false">
-                    <span id="modelPickerValue">GPT-5.3-Codex</span>
-                    <span class="model-picker-caret" aria-hidden="true">▾</span>
-                  </button>
-                  <div id="modelPickerMenu" class="model-picker-menu" role="listbox" hidden>
-                    <button type="button" class="model-picker-item" data-model-option="gpt-5.4">
-                      <span>GPT-5.4</span>
-                      <span class="model-picker-check" aria-hidden="true">✓</span>
-                    </button>
-                    <button type="button" class="model-picker-item" data-model-option="gpt-5.4-mini">
-                      <span>GPT-5.4-Mini</span>
-                      <span class="model-picker-check" aria-hidden="true">✓</span>
-                    </button>
-                    <button type="button" class="model-picker-item" data-model-option="gpt-5.3-codex">
-                      <span>GPT-5.3-Codex</span>
-                      <span class="model-picker-check" aria-hidden="true">✓</span>
-                    </button>
-                    <button type="button" class="model-picker-item" data-model-option="gpt-5.2">
-                      <span>GPT-5.2</span>
-                      <span class="model-picker-check" aria-hidden="true">✓</span>
-                    </button>
+                <div class="session-heading">
+                  <div class="session-title-row">
+                    <div id="conversationStatus" class="conversation-status">新会话</div>
+                    <button id="renameSession" type="button" class="session-rename" aria-label="重命名会话" title="重命名会话" data-i18n-aria-label="session.rename" data-i18n-title="session.rename"><svg class="sidebar-icon" aria-hidden="true" viewBox="0 0 20 20"><path d="m12.5 3.5 4 4M3 17l4-1 10-10-3-3L4 13z"/></svg></button>
                   </div>
-                </label>
-              </header>
-
-              <section id="workspaceGuard" class="workspace-guard input-guard" data-state="checking">
+                  <div class="native-session-header"><p id="nativeSessionNotice" class="native-session-notice" role="status"></p></div>
+                </div>
+                <section id="workspaceGuard" class="workspace-guard input-guard" data-state="checking">
                 <div class="guard-copy">
                   <div class="guard-top">
-                    <span id="workspaceGuardBadge" class="guard-badge">checking</span>
-                    <strong id="workspaceGuardTitle">workspace precheck</strong>
+                    <span id="workspaceGuardBadge" class="guard-badge">检查中</span>
+                    <strong id="workspaceGuardTitle">检查项目目录</strong>
                   </div>
                   <p id="workspaceGuardText" class="guard-text">正在检查当前工作目录是否可直接运行 Codex...</p>
                   <p id="workspaceGuardPath" class="guard-path"></p>
                 </div>
                 <div class="guard-actions">
-                  <button id="mirrorWorkspace" type="button" hidden>mirror to /tmp</button>
-                  <button id="recheckWorkspace" type="button" class="ghost">recheck</button>
+                  <button id="mirrorWorkspace" type="button" data-i18n="project.mirror" hidden>创建兼容目录</button>
+                  <button id="recheckWorkspace" type="button" class="ghost" data-i18n-aria-label="project.recheck" data-i18n-title="project.recheck"><svg class="sidebar-icon" aria-hidden="true" viewBox="0 0 20 20"><path d="M16.5 8a6.6 6.6 0 1 0 0 4M16.5 3v5h-5"/></svg></button>
                 </div>
-              </section>
+                </section>
+              </header>
 
               <section class="input-chat-surface">
-                <div id="conversationStatus" class="conversation-status">thread: 0 turns · no compacted context</div>
                 <div id="conversationThread" class="conversation-thread">
                   <div class="empty-hint">当前还没有多轮对话内容。</div>
                 </div>
               </section>
 
               <section class="input-composer-shell">
-                <div id="attachmentList" class="attachment-list">
+                <div class="composer-welcome">
+                  <div class="signal-mark" aria-hidden="true">
+                    <svg viewBox="0 0 440 88" fill="none">
+                      <g id="signalLines" stroke="currentColor" stroke-width="1.3">
+                        <path d="M5 44h175M39 16h63c31 0 28 21 55 21h20M60 72h46c27 0 27-21 53-21h18"/>
+                        <circle cx="60" cy="44" r="3"/><circle cx="101" cy="16" r="3"/><circle cx="106" cy="72" r="3"/>
+                      </g>
+                      <use href="#signalLines" transform="translate(440) scale(-1 1)"/>
+                    </svg>
+                    <span></span>
+                  </div>
+                  <h2 data-i18n="welcome.title">想让 Codex 做什么？</h2>
+                  <p data-i18n="welcome.subtitle">在本地项目中运行任务，追踪每次请求的上下文与工具调用。</p>
+                </div>
+                <div id="attachmentList" class="attachment-list" data-i18n-watch>
                   <div class="empty-hint">当前没有附加图片或文件。</div>
                 </div>
 
@@ -144,22 +163,47 @@
                   <textarea
                     id="task"
                     class="composer-input"
-                    rows="5"
-                    placeholder="描述你希望 Codex 在这个项目里完成的任务。支持多行输入，Cmd/Ctrl + Enter 立即发送。"
+                    rows="3"
+                    placeholder="描述任务，或添加图片和文件…"
+                    data-i18n-aria-label="composer.task"
+                    data-i18n-placeholder="composer.placeholder"
                   ></textarea>
                   <div id="slashHints" class="slash-hints" hidden></div>
                   <div class="composer-toolbar">
                     <div class="composer-tools">
-                      <button id="pickAttachments" type="button" class="ghost icon-button" aria-label="add attachments">+</button>
-                      <button id="pickImages" type="button" class="ghost mini">image</button>
-                      <button id="pickFiles" type="button" class="ghost mini">file</button>
+                      <button id="pickAttachments" type="button" class="ghost icon-button" aria-label="添加附件" title="添加图片或文件" data-i18n-aria-label="attachment.add" data-i18n-title="attachment.addTitle">+</button>
+                      <button id="pickImages" type="button" class="ghost mini composer-attachment" title="添加图片" data-i18n-title="attachment.addImage"><svg class="message-icon" aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="2.5" width="15" height="15" rx="2"/><circle cx="7" cy="7" r="1.5"/><path d="m3 14 4-4 3 3 3-4 4 5"/></svg><span data-i18n="attachment.image">图片</span></button>
+                      <button id="pickFiles" type="button" class="ghost mini composer-attachment" title="添加文件" data-i18n-title="attachment.addFile"><svg class="message-icon" aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 2.5h6l4 4v11H5zm6 0v4h4M8 10h4m-4 3h4"/></svg><span data-i18n="attachment.file">文件</span></button>
                       <span id="composerHint" class="composer-hint">Cmd/Ctrl + Enter to send</span>
                     </div>
 
                     <div class="composer-actions">
-                      <button id="runTask" type="button" class="send-button">send</button>
+                      <div class="model-field">
+                        <span id="modelPickerLabel" data-i18n="model.label">模型</span>
+                        <input id="model" type="hidden" />
+                        <button id="modelPickerTrigger" type="button" class="model-picker-trigger" aria-labelledby="modelPickerLabel modelPickerValue" aria-haspopup="dialog" aria-controls="modelPickerMenu" aria-expanded="false">
+                          <span id="modelPickerValue">跟随本地 Codex</span>
+                          <span class="model-picker-caret" aria-hidden="true">▾</span>
+                        </button>
+                        <div id="modelPickerMenu" class="model-picker-menu" role="dialog" aria-label="选择模型" data-i18n-aria-label="model.choose" hidden>
+                          <button type="button" class="model-picker-item" data-model-option="" data-i18n="model.local">跟随本地 Codex</button>
+                          <p id="modelCatalogStatus" class="model-catalog-status" role="status" data-i18n="model.loading">正在读取本地模型列表…</p>
+                          <div id="localModelOptions" class="local-model-options"></div>
+                          <form id="customModelForm" class="custom-model-form">
+                            <label for="customModel" data-i18n="model.custom">临时指定模型 ID</label>
+                            <input id="customModel" type="text" placeholder="输入你的模型 ID" data-i18n-placeholder="model.placeholder" autocomplete="off" required />
+                            <button type="submit" class="ghost mini" data-i18n="model.use">本次使用</button>
+                          </form>
+                        </div>
+                      </div>
+                      <button id="runTask" type="button" class="send-button">发送</button>
                     </div>
                   </div>
+                </div>
+                <div class="composer-starters" role="group" data-i18n-aria-label="welcome.starters">
+                  <button type="button" data-starter="project"><svg class="sidebar-icon" aria-hidden="true" viewBox="0 0 20 20"><path d="M10 5Q7 2 2 4v12q5-2 8 1 3-3 8-1V4q-5-2-8 1v12"/></svg><span data-i18n="welcome.project">了解项目</span></button>
+                  <button type="button" data-starter="flow"><svg class="sidebar-icon" aria-hidden="true" viewBox="0 0 20 20"><rect x="2" y="2" width="6" height="5" rx="1.5"/><rect x="12" y="13" width="6" height="5" rx="1.5"/><path d="M5 7v6a2 2 0 0 0 2 2h5m2-11h3v3m-6 3 6-6"/></svg><span data-i18n="welcome.flow">梳理调用链</span></button>
+                  <button type="button" data-starter="review"><svg class="sidebar-icon" aria-hidden="true" viewBox="0 0 20 20"><circle cx="8.5" cy="8.5" r="6"/><path d="m13 13 5 5M6 8l2 2 3-3"/></svg><span data-i18n="welcome.review">审查改动</span></button>
                 </div>
               </section>
 
@@ -185,41 +229,53 @@
 
         <section class="app-pane visualization-pane" data-app-pane="visualization" hidden>
           <section class="visualization-frame">
-            <section class="stats-strip">
-              <div class="stat-cell">events <strong id="statEvents">0</strong></div>
-              <div class="stat-cell">requests <strong id="statRequests">0</strong></div>
-              <div class="stat-cell">responses <strong id="statResponses">0</strong></div>
-              <div class="stat-cell">tools <strong id="statTools">0</strong></div>
-              <div class="stat-cell">errors <strong id="statErrors">0</strong></div>
-              <div class="stat-cell">network <strong id="statNetwork">0</strong></div>
-              <div class="stat-cell">input <strong id="statInputTokens">0</strong></div>
-              <div class="stat-cell">cached <strong id="statCachedTokens">0</strong></div>
-              <div class="stat-cell">output <strong id="statOutputTokens">0</strong></div>
-            </section>
+            <header class="run-overview">
+              <div><span class="eyebrow">LIVE TRACE</span><h2 id="runTitle" data-i18n-watch>等待任务</h2><p id="runSubtitle">发送一条消息，开始查看请求与执行过程。</p></div>
+              <div class="trace-scope-controls"><select id="traceSessionScope" data-i18n-aria-label="trace.scope"><option value="conversation" data-i18n="trace.currentConversation">当前会话</option><option value="all" data-i18n="trace.allCaptures">全部捕获</option></select><label class="follow-control"><input id="followEvents" type="checkbox" checked /> <span data-i18n="trace.follow">跟随最新事件</span></label></div>
+            </header>
+            <details class="trace-statistics"><summary data-i18n="trace.statistics">捕获统计 <span data-i18n="trace.statisticsHint">跨轮事件、工具调用与 token 用量</span></summary><section class="stats-strip">
+              <div class="stat-cell" data-i18n="trace.eventCount">事件 <strong id="statEvents">0</strong></div>
+              <div class="stat-cell" data-i18n="trace.requestCount">请求 <strong id="statRequests">0</strong></div>
+              <div class="stat-cell" data-i18n="trace.responseCount">响应 <strong id="statResponses">0</strong></div>
+              <div class="stat-cell" data-i18n="trace.toolCount">工具调用 <strong id="statTools">0</strong></div>
+              <div class="stat-cell" data-i18n="trace.errorCount">错误 <strong id="statErrors">0</strong></div>
+              <div class="stat-cell" data-i18n="trace.networkCount">网络事件 <strong id="statNetwork">0</strong></div>
+              <div class="stat-cell" data-i18n="trace.inputTokens">输入 token <strong id="statInputTokens">0</strong></div>
+              <div class="stat-cell" data-i18n="trace.cachedTokens">缓存 token <strong id="statCachedTokens">0</strong></div>
+              <div class="stat-cell" data-i18n="trace.outputTokens">输出 token <strong id="statOutputTokens">0</strong></div>
+            </section></details>
 
             <section class="viewer-shell">
               <nav class="viewer-tabbar" aria-label="visualization sections">
-                <button type="button" class="viewer-tab active" data-view-tab="request">request related</button>
-                <button type="button" class="viewer-tab" data-view-tab="timeline">timeline</button>
-                <button type="button" class="viewer-tab" data-view-tab="terminal">terminal</button>
+                <button type="button" class="viewer-tab active" data-view-tab="request" data-i18n="trace.context">上下文结构</button>
+                <button type="button" class="viewer-tab" data-view-tab="timeline" data-i18n="trace.events">原始事件</button>
+                <button type="button" class="viewer-tab" data-view-tab="terminal" data-i18n="trace.terminal">终端输出</button>
+                <details class="inspector-navigation"><summary data-i18n="trace.views">检查视图</summary><nav class="detail-tabbar" aria-label="inspector sections" data-i18n-watch>
+                  <button type="button" class="detail-tab" data-detail-tab="context">上下文检查器</button>
+                  <button type="button" class="detail-tab active" data-detail-tab="overview">概览</button>
+                  <button type="button" class="detail-tab" data-detail-tab="request">请求内容</button>
+                  <button type="button" class="detail-tab" data-detail-tab="response">响应与工具</button>
+                  <button type="button" class="detail-tab" data-detail-tab="protocol">Harness 链路</button>
+                  <button type="button" class="detail-tab" data-detail-tab="json">原始 JSON</button>
+                </nav></details>
               </nav>
 
               <section class="viewer-pane" data-view-pane="request">
                 <section class="panel detail-panel">
                   <div class="panel-head">
                     <div>
-                      <h2>inspector</h2>
-                      <p class="panel-tip">把请求、响应、多轮工具调用拆成更可读的结构卡片。</p>
+                      <h2 data-i18n="trace.heading">上下文与 Harness</h2>
+                      <p class="panel-tip" data-i18n="trace.help">检查真实模型输入，比较请求变化，追溯工具执行链路。</p>
                     </div>
                   </div>
-                  <nav class="detail-tabbar" aria-label="inspector sections">
-                    <button type="button" class="detail-tab active" data-detail-tab="overview">overview</button>
-                    <button type="button" class="detail-tab" data-detail-tab="request">request</button>
-                    <button type="button" class="detail-tab" data-detail-tab="response">response</button>
-                    <button type="button" class="detail-tab" data-detail-tab="protocol">protocol</button>
-                    <button type="button" class="detail-tab" data-detail-tab="json">json</button>
+                  <nav id="contextDimensions" class="context-dimension-nav" aria-label="按上下文维度查看" data-i18n-aria-label="trace.dimensions" data-i18n-watch>
+                    <button type="button" data-context-view="all">完整上下文 / 对比</button>
+                    <button type="button" data-context-view="system">System Prompt</button>
+                    <button type="button" data-context-view="skills">Skills</button>
+                    <button type="button" data-context-view="tools">Tools</button>
                   </nav>
                   <div class="detail-scroll">
+                    <section class="inspect-pane context-inspector" data-detail-pane="context" id="contextInspector"></section>
                     <section class="inspect-card inspect-pane" data-detail-pane="overview">
                       <div id="eventHero" class="event-hero">选择左侧事件查看结构化信息。</div>
                       <div id="eventHighlights" class="hero-highlights">
@@ -237,7 +293,7 @@
                     <section class="inspect-card inspect-pane" data-detail-pane="request">
                       <div class="section-head">
                         <h3>request</h3>
-                        <p class="panel-tip">prompt、模型、附件、入口命令</p>
+                        <p class="panel-tip" data-i18n="trace.requestHint">prompt、模型、附件、入口命令</p>
                       </div>
                       <div id="requestOverview" class="request-overview">
                         <div class="empty-hint">请选择左侧事件。</div>
@@ -247,7 +303,7 @@
                     <section class="inspect-card inspect-pane" data-detail-pane="response">
                       <div class="section-head">
                         <h3>response flow</h3>
-                        <p class="panel-tip">assistant 输出与多轮工具调用</p>
+                        <p class="panel-tip" data-i18n="trace.responseHint">assistant 输出与多轮工具调用</p>
                       </div>
                       <div id="responseFlow" class="response-flow">
                         <div class="empty-hint">当前还没有可展示的 response flow。</div>
@@ -287,10 +343,7 @@
                       <div id="eventDetail" class="json-viewer">选择左侧事件查看结构化 JSON。</div>
                     </section>
                   </div>
-                  <div class="panel-head">
-                    <h2>session status</h2>
-                  </div>
-                  <div id="status" class="json-viewer">loading...</div>
+                  <details class="session-diagnostics"><summary data-i18n="trace.diagnostics">会话诊断信息</summary><div id="status" class="json-viewer">loading...</div></details>
                 </section>
               </section>
 
@@ -298,8 +351,8 @@
                 <section class="panel timeline-panel">
                   <div class="panel-head">
                     <div>
-                      <h2>timeline</h2>
-                      <p class="panel-tip">starts at <code>session.request</code>, then shows proxied requests, responses, tools, and model events</p>
+                      <h2 data-i18n="trace.timeline">事件时间线</h2>
+                      <p class="panel-tip" data-i18n="trace.timelineHint">按执行顺序浏览，点击事件查看详情。</p>
                     </div>
                     <div class="filter-row">
                       <button data-filter="all" class="filter active" type="button">all</button>
@@ -311,6 +364,16 @@
                       <button data-filter="network" class="filter" type="button">network</button>
                       <button data-filter="error" class="filter" type="button">error</button>
                     </div>
+                  </div>
+                  <div class="trace-toolbar">
+                    <label class="trace-search" for="traceSearch" data-i18n="trace.search">搜索事件
+                      <input id="traceSearch" type="search" placeholder="类型、请求 ID、内容…" data-i18n-placeholder="trace.searchPlaceholder" />
+                    </label>
+                    <button id="clearTraceSearch" type="button" class="ghost mini" data-i18n="trace.reset">重置筛选</button>
+                    <button id="exportTrace" type="button" class="ghost mini" data-i18n="trace.export">导出全部 JSON</button>
+                    <button id="exportFilteredTrace" type="button" class="ghost mini" data-i18n="trace.exportFiltered">导出筛选 JSON</button>
+                    <span id="traceCount" class="panel-tip" role="status" data-i18n-watch></span>
+                    <p class="panel-tip trace-export-note" data-i18n="trace.exportHint">导出包含当前保留的原始请求与响应，分享前请检查其中的敏感内容。</p>
                   </div>
                   <ul id="eventList" class="event-list"></ul>
                 </section>
@@ -331,6 +394,29 @@
       </section>
     </main>
 
+    <dialog id="projectPicker" class="project-picker" aria-labelledby="projectPickerTitle" aria-describedby="projectPickerHint">
+      <header class="project-picker-head"><h2 id="projectPickerTitle" data-i18n="picker.title">打开项目文件夹</h2><p id="projectPickerHint" data-i18n="picker.hint">浏览本机目录，确认后才切换项目。这里不会上传文件。</p></header>
+      <div class="project-picker-navigation">
+        <button id="projectPickerBack" type="button" class="project-picker-icon" aria-label="返回上次浏览的目录" title="返回" data-i18n-aria-label="picker.backLabel" data-i18n-title="picker.back"><svg class="sidebar-icon" aria-hidden="true" viewBox="0 0 20 20"><path d="m8 4-6 6 6 6M2 10h15"/></svg></button>
+        <button id="projectPickerUp" type="button" class="project-picker-icon" aria-label="上一级目录" title="上一级" data-i18n-aria-label="picker.upLabel" data-i18n-title="picker.up"><svg class="sidebar-icon" aria-hidden="true" viewBox="0 0 20 20"><path d="m4 9 6-6 6 6M10 3v14"/></svg></button>
+        <form id="projectPickerLocation"><label class="project-picker-address"><span class="sr-only" data-i18n="picker.path">文件夹路径</span><input id="projectPickerPath" type="text" placeholder="输入文件夹绝对路径" data-i18n-placeholder="picker.placeholder" autocomplete="off" spellcheck="false" /></label><button type="submit" data-i18n="picker.open">打开</button></form>
+      </div>
+      <div class="project-picker-tools"><button id="projectPickerCurrent" type="button" data-i18n="project.current">当前项目</button><button id="projectPickerCopy" type="button" data-i18n="project.copy">复制路径</button><label><span class="sr-only" data-i18n="picker.filter">筛选当前目录</span><input id="projectPickerSearch" type="search" placeholder="筛选当前目录…" data-i18n-placeholder="picker.filterPlaceholder" /></label></div>
+      <div id="projectPickerList" class="project-picker-list" aria-label="可选文件夹及文件" tabindex="0"></div>
+      <p id="projectPickerStatus" class="project-picker-status" role="status"></p>
+      <footer class="project-picker-footer"><div><span data-i18n="picker.selection">将使用此文件夹</span><p id="projectPickerSelection"></p></div><div class="project-picker-buttons"><button id="projectPickerCancel" type="button" data-i18n="common.cancel">取消</button><button id="projectPickerUse" class="project-picker-use" type="button" data-i18n="picker.use">选择此文件夹</button></div></footer>
+    </dialog>
+
+    <dialog id="renameDialog" class="rename-dialog" aria-labelledby="renameDialogTitle" aria-describedby="renameHint">
+      <form id="renameForm">
+        <h2 id="renameDialogTitle" data-i18n="session.rename">重命名会话</h2>
+        <label for="renameInput" data-i18n="common.name">名称</label>
+        <input id="renameInput" type="text" maxlength="80" autocomplete="off" />
+        <p id="renameHint" data-i18n="rename.hint">最多 80 字。留空恢复默认名称；仅修改本地显示，不改变发送给模型的内容。</p>
+        <div class="rename-dialog-actions"><button id="renameCancel" type="button" data-i18n="common.cancel">取消</button><button type="submit" class="rename-save" data-i18n="common.save">保存</button></div>
+      </form>
+    </dialog>
+
     <div id="jsonModal" class="json-modal" hidden>
       <div id="jsonModalBackdrop" class="json-modal-backdrop"></div>
       <section class="json-modal-dialog">
@@ -340,14 +426,14 @@
             <p id="jsonModalMeta" class="panel-tip">structured tree view</p>
           </div>
           <div class="json-modal-actions">
-            <button id="jsonModalScrollTop" type="button" class="ghost">scroll top</button>
+            <button id="jsonModalScrollTop" type="button" class="ghost" data-i18n="json.top">scroll top</button>
             <button id="jsonModalViewJson" type="button" class="ghost">view json</button>
             <button id="jsonModalCopyJson" type="button" class="ghost">copy json</button>
-            <button id="jsonModalDownloadJson" type="button" class="ghost">download json</button>
-            <button id="jsonModalScrollBottom" type="button" class="ghost">scroll bottom</button>
-            <button id="jsonModalCollapse" type="button" class="ghost">collapse all</button>
-            <button id="jsonModalExpand" type="button" class="ghost">expand all</button>
-            <button id="jsonModalClose" type="button">close</button>
+            <button id="jsonModalDownloadJson" type="button" class="ghost" data-i18n="json.download">download json</button>
+            <button id="jsonModalScrollBottom" type="button" class="ghost" data-i18n="json.bottom">scroll bottom</button>
+            <button id="jsonModalCollapse" type="button" class="ghost" data-i18n="json.collapse">collapse all</button>
+            <button id="jsonModalExpand" type="button" class="ghost" data-i18n="json.expand">expand all</button>
+            <button id="jsonModalClose" type="button" data-i18n="common.close">close</button>
           </div>
         </header>
         <div id="jsonModalScroll" class="json-modal-scroll" tabindex="0">
@@ -362,6 +448,7 @@
       </section>
     </div>
 
+    <script type="module" src="/i18n.js"></script>
     <script type="module" src="/app.js"></script>
   </body>
 </html>

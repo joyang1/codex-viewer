@@ -56,6 +56,12 @@ test('injectCodexBaseUrl leaves non-codex command unchanged', () => {
   assert.equal(injectCodexBaseUrl('npm test', 'http://127.0.0.1:39100'), 'npm test');
 });
 
+test('mentioning base URL config names inside a prompt cannot disable the proxy', () => {
+  const command = injectCodexBaseUrl('codex exec --json "explain openai_base_url and chatgpt_base_url"', 'http://127.0.0.1:39100');
+  assert.match(command, /-c openai_base_url=/);
+  assert.match(command, /-c chatgpt_base_url=/);
+});
+
 test('extractMessageBody reads messages payload', () => {
   const body = extractMessageBody({
     model: 'gpt-5.3-codex',
