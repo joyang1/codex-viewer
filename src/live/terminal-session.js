@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import pty from 'node-pty';
+import { stripVTControlCharacters } from 'node:util';
 
 const CODEX_SUBCOMMANDS = new Set([
   'exec',
@@ -354,6 +355,7 @@ export class TerminalSession {
     this.transport = null;
     this.currentRun = 0;
     this.command = null;
+    this.outputTail = { stdout: '', stderr: '' };
     this.cwd = this.defaultCwd;
     this.effectiveCwd = this.defaultCwd;
     this.workspaceAliasPath = null;
@@ -372,6 +374,7 @@ export class TerminalSession {
 
   getStatus() {
     return {
+      codexBin: this.codexBin,
       ...this.status,
       command: this.command,
       cwd: this.cwd,
@@ -388,6 +391,7 @@ export class TerminalSession {
   }
 
   emitOutput(data, stream = 'stdout') {
+    if (Object.hasOwn(this.outputTail, stream)) this.outputTail[stream] = (this.outputTail[stream] + data).slice(-8192);
     this.onOutput({
       stream,
       data,
@@ -416,6 +420,11 @@ export class TerminalSession {
     this.status.exitCode = exitCode;
     this.status.signal = signal;
     this.status.exitedAt = new Date().toISOString();
+    if (!graceful && !this.status.error) {
+      const plain = value => stripVTControlCharacters(value).split(/\r?\n/).filter(line => line.trim() && !line.trimStart().startsWith('{')).join('\n').trim();
+      this.status.error = (plain(this.outputTail.stderr) || plain(this.outputTail.stdout)).slice(-4096)
+        || `Process exited with code ${exitCode ?? 'unknown'}${signal ? ` (${signal})` : ''}.`;
+    }
     this.transport = null;
     this.emitStatus();
   }
@@ -497,7 +506,8 @@ export class TerminalSession {
       this.emitStatus();
     });
 
-    proc.on('exit', (exitCode, signal) => {
+    // close follows stdout/stderr drain; exit can fire before the final error text.
+    proc.on('close', (exitCode, signal) => {
       if (!this.canApplyRun(runId)) {
         return;
       }
@@ -509,6 +519,7 @@ export class TerminalSession {
   start({ command = 'codex', cwd = this.defaultCwd, closeStdin = false, extraEnv = {} } = {}) {
     this.stop();
     this.currentRun += 1;
+    this.outputTail = { stdout: '', stderr: '' };
     const runId = this.currentRun;
 
     const interactiveCommand = buildInteractiveCommand({ command, codexBin: this.codexBin });

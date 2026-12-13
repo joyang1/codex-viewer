@@ -1,0 +1,145 @@
+<h1 align="center">codex-viewer</h1>
+
+<p align="center">
+  <a href="../README.md">English</a> | <strong>简体中文</strong>
+</p>
+
+<p align="center">
+  <strong>逐次查看 Codex 发给模型的内容，以及工具如何改变下一次请求。</strong>
+</p>
+
+<p align="center">
+  <a href="https://www.npmjs.com/package/@tommyyang94/codex-viewer"><img alt="npm" src="https://img.shields.io/npm/v/@tommyyang94/codex-viewer?style=flat-square&amp;color=ff6b21"></a>
+  <a href="../LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-52ad00?style=flat-square"></a>
+  <a href="https://github.com/joyang1/codex-viewer"><img alt="GitHub: joyang1/codex-viewer" src="https://img.shields.io/badge/GitHub-joyang1%2Fcodex--viewer-181818?style=flat-square&amp;logo=github&amp;logoColor=white"></a>
+</p>
+
+**codex-viewer** 是 Codex CLI 的本地代理与上下文检查器。你可以从系统指令一路追踪到工具调用和回传，对照原始 HTTP 或 WebSocket 请求，查看一次模型调用关联了哪些历史内容。对话续接、工具执行和上下文压缩仍由 Codex 负责。
+
+```bash
+npx @tommyyang94/codex-viewer --port 3789
+```
+
+打开 [127.0.0.1:3789](http://127.0.0.1:3789)。习惯在终端里用 Codex？点开顶部的**本地代理**，复制接入命令即可。
+
+![请求追踪：分别查看 System Prompt、Skills、Tools 和按原始顺序排列的输入](./screenshots/context-zh-CN.png)
+
+*一次用户提问，两次生成请求，一次连接预热。所有截图均使用模拟数据。*
+
+## 快速开始
+
+建议使用 Node.js 20 或更高版本（发布工作流使用 Node.js 24）。请先安装 Codex CLI 并完成登录，确认终端能运行 `codex --version`。除了 `npx`，也可以全局安装：
+
+```bash
+npm install -g @tommyyang94/codex-viewer
+codex-viewer --port 3789
+```
+
+根据你的使用习惯选择入口：
+
+| 入口 | 如何开始 | 在哪里查看 |
+| --- | --- | --- |
+| **对话工作区** | 选择本地项目，保留默认模型。输入“哪个文件负责启动代理？”，用 Cmd/Ctrl + Enter 发送。 | 打开**请求追踪 → 当前会话**。 |
+| **原生终端** | 点击**本地代理 → 复制接入命令**，在项目的新终端里运行，再像平时一样使用 Codex。 | 打开**请求追踪 → 全部捕获**，查看从终端接入的会话。 |
+
+接入命令只对该进程覆盖 `openai_base_url` 和 `chatgpt_base_url`，不会修改全局配置，也不会自动接管已打开的桌面会话。第三方模型服务可能使用其他地址，可在**原始事件**中确认流量是否经过代理。
+
+> **分享前请检查内容。** 请求可能包含源代码、提示词、文件、图片、工具输出和元数据。建议只监听本机回环地址，不要将 `.codex-viewer/` 提交到版本库。需要关闭代理存档时，使用 `--no-persist-capture`。
+
+## 读懂一次请求
+
+### 为什么只发了两项，却能看到七项输入？
+
+以上图为例，第一次生成请求包含两条开发者消息和一个用户问题。模型返回两次工具调用。Codex 执行工具后，带着 `previous_response_id` 把两条结果发回模型。
+
+| 视图 | 第二次生成请求里能看到什么 |
+| --- | --- |
+| **原始请求** | 本次捕获的请求体。`input` 里只有两条新回传的工具结果。 |
+| **会话上下文** | 之前的三条输入 + 上次模型输出的两次工具调用 + 本次回传的两条工具结果，共**七项输入**。本次回答不属于它自己的输入。 |
+| **会话请求历史** | 截至所选请求的捕获记录，包括预热、可能发生的重试，以及压缩前的请求。 |
+
+每个编号色块对应一个输入项，点击可查看原文。色块不代表 token 占比。**System Prompt** 展示顶层 `instructions` 和 system/developer 消息；**Skills** 定位原文中带有技能标签或 Markdown 标题的区段，不代表技能已经执行；**Tools** 展示工具定义、命名空间和 `additional_tools`。不会把历史请求里的顶层声明累计为本次生效配置。
+
+选择较早的请求可以固定查看位置，点**本轮变化**对比相邻请求，点**最新上下文**恢复自动跟随。`generate: false` 的预热不计入生成次数。一次生成请求只代表一次尝试，不一定得到成功回答，也不等于一整个用户轮次。
+
+### 追踪工具调用与回传
+
+**工具执行链路**通过 `call_id` 配对模型发起的调用与后续回传。点击“定位请求”或“定位回传请求”，可以确认模型何时收到执行结果。原生 Thread、Turn 和 Item 事件与网络请求分开展示。
+
+![两次工具调用的参数、对应结果和来源请求](./screenshots/tools-zh-CN.png)
+
+### 查看和导出 JSON
+
+打开**上下文 JSON**，可以逐层展开字段，也可以切换到格式化原文。搜索和折叠不会裁剪复制或下载的内容。
+
+| 导出内容 | 包含什么 |
+| --- | --- |
+| **会话上下文**（`codex-viewer.context.v2`） | 所选调用的输入、当前参数、来源和捕获告警。关联快照不是可直接重放的原始请求。 |
+| **原始请求** | 该次捕获的 JSON 请求体，不展开历史。 |
+| **原始请求与响应审计包**（`codex-viewer.context.v1`） | 截至所选调用的请求、响应和历史声明。 |
+| **原始事件** | 当前会话或全部捕获范围内保留的事件，可导出完整范围或筛选结果。代理总统计仍为全局指标。 |
+
+<details>
+<summary>查看可折叠的 JSON 检查器</summary>
+
+![上下文 JSON 树、复制、下载和展开控件](./screenshots/json-zh-CN.png)
+
+</details>
+
+## 在浏览器中使用
+
+![对话工作区：切换项目、选择示例问题、添加附件、选择模型和查看上下文用量](./screenshots/workspace-zh-CN.png)
+
+- **会话管理。** 首轮使用 `codex exec --json`，后续通过 `codex exec resume` 和 `thread.started` 返回的真实会话 ID 续接，只提交新的输入。新建会话会清空当前追踪视图，但不会删除历史捕获。切回历史会话即可查看关联请求。没有原生 ID 的旧会话只读，可导出备份或另开新会话，不会将旧记录拼接到提示词中。
+- **选择模型。** 模型列表读取 `CODEX_HOME` 下的本地缓存，不代表当前账号拥有所有模型的权限。刷新页面会恢复本地默认配置。使用 `--codex-bin` 可以指定与桌面端一致的 CLI。
+- **图片和文件。** 图片使用原生 `--image`。PDF 等文件先保存到本机，再以路径形式附在当前提示词里。“已保存”不等于“已读取”，请查看工具的实际执行结果。每批最多 20 个文件，合计不超过 20 MB。重新发送前，需补充已被清理的临时文件。
+- **日常操作。** 示例问题只填入草稿。运行中的任务可以停止，再发送下一条消息；恢复失败输入时不会自动重发。顶部可以切换中英文，也可以跟随系统外观。捕获原文不会被翻译。
+
+### 上下文窗口
+
+点开发送按钮旁的**上下文**。窗口用量优先使用原生 `last_token_usage` 和 `model_context_window`。缺失时，界面会标明基于最近一次响应和本地模型缓存的估算。它不是累计 token 消耗，也不包含尚未发送的草稿。
+
+<img src="./screenshots/usage-zh-CN.png" width="390" alt="上下文窗口：分别显示 token 占用和输入字符构成">
+
+彩色条展示**输入字符构成，不是分类 token 用量**。Skills 片段会从所属原文中扣除，避免重复计数。MCP 只统计可识别的工具定义，工具调用与回传计入对话。图片、音频和加密内容不按字符数猜测 token 用量。
+
+## 捕获边界
+
+- **续接和压缩。** 只沿捕获到的响应 ID 关联历史。遇到全量重发或压缩后的新基线，以 Codex 发来的输入为准。压缩前的内容保留在请求历史中，不追加到新输入。需要手动压缩时，请在原生 Codex 中使用 `/compact`。
+- **缺失内容。** 未捕获的前序请求、服务端隐藏状态和加密推理内容无法还原。缺失引用和截断会明确提示。关联成功不意味着所有原始网络帧都还在。
+- **传输方式。** 代理转发 HTTP、SSE 和 WebSocket 载荷，不把消息列表拼成文本，也不把 WebSocket 转成 SSE。压缩的 HTTP 内容只在观测副本中解码，Zstd 需要运行时支持。`session.request` 是任务元数据，`model.request` 通过 `source_event_id` 关联原始事件。
+- **留存策略。** 默认存档为启动项目下的 `.codex-viewer/capture-<port>.json`。重启只恢复观测数据，不会重启任务。优先省略流式增量和辅助事件，因此长会话可能超过事件软预算。存档不会自动清理，异常退出可能丢失最近尚未写入的事件。
+
+## 命令行参数
+
+```bash
+codex-viewer --cd /path/to/project --port 3789 --proxy-port 0
+```
+
+| 参数 | 默认值 | 用途 |
+| --- | --- | --- |
+| `--host`、`--port` | `127.0.0.1`、`3789` | 网页监听地址和端口 |
+| `--cd` | 当前目录 | 初始项目目录 |
+| `--codex-bin` | 优先使用可执行的 `CODEX_APP_RUNTIME_CLI_PATH`，其次是 `PATH` 中的 `codex` | 指定 Codex CLI |
+| `--proxy-port` | `0` | 自动分配本地代理端口 |
+| `--max-events` | `3000` | 事件保留软预算 |
+| `--proxy-max-body`、`--proxy-max-ws`、`--proxy-max-json` | 每项 `4194304` | 捕获和解析上限，单位为字节，不限制实际转发量 |
+| `--capture-file` | 项目内默认存档 | 自定义存档路径 |
+| `--no-persist-capture` | 默认不启用 | 不保存也不恢复代理存档 |
+
+如果捕获被截断，需调高相应上限后重新运行任务。更大的上限会增加内存占用。若 CLI 不兼容当前路径，可手动创建兼容目录镜像；镜像不是原项目，修改文件前请核对实际工作目录。
+
+## 本地开发
+
+如需运行当前检出的源码，而非 npm 已发布版本：
+
+```bash
+npm ci
+npm start -- --port 3789
+```
+
+提交前运行 `npm test` 和 `npm run pack:check`。更多信息见 [Codex 协议对照](./upstream-compatibility.md)、[上下文验证方法](./context-verification.md)、[协作与发布指南](../CONTRIBUTING.md)及[发布工作流](../.github/workflows/publish.yml)。
+
+## 许可证
+
+[MIT](../LICENSE)。本项目为独立开源工具，并非 OpenAI 官方应用。[Codex 图标](../public/assets/NOTICE.md)属于 OpenAI 品牌资源，不适用本项目的 MIT 许可证。

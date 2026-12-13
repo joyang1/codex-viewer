@@ -139,11 +139,6 @@ body.modal-open {
   text-transform: none;
 }
 
-.workspace-nav .app-tab:hover {
-  border-color: rgba(126, 144, 169, 0.72);
-  background: rgba(17, 24, 33, 0.98);
-}
-
 .viewer-tabbar .viewer-tab {
   border-radius: 999px;
   background: #0d1116;
@@ -582,6 +577,43 @@ button.mini {
   display: flex;
   flex-wrap: wrap;
   gap: 5px;
+}
+
+.trace-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.trace-search {
+  display: grid;
+  gap: 5px;
+  flex: 1 1 220px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.trace-search input { width: 100%; min-width: 0; }
+.trace-export-note { flex-basis: 100%; margin: 0; }
+
+.custom-model-form {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border-top: 1px solid var(--sim-line);
+  color: var(--sim-text);
+}
+
+.custom-model-form input {
+  width: 100%;
+  min-width: 0;
+  background: var(--sim-panel);
+  color: var(--sim-text);
+  border-color: var(--sim-line);
 }
 
 .filter {
@@ -1397,10 +1429,6 @@ pre {
   max-width: 260px;
 }
 
-.model-field {
-  position: relative;
-}
-
 .model-hidden-input {
   position: absolute;
   width: 1px;
@@ -1434,8 +1462,8 @@ pre {
 .model-picker-menu {
   position: absolute;
   z-index: 40;
-  top: calc(100% + 8px);
-  left: 0;
+  bottom: calc(100% + 8px);
+  right: 0;
   width: min(360px, 100%);
   min-width: 240px;
   border: 1px solid rgba(82, 95, 111, 0.8);
@@ -1577,7 +1605,7 @@ pre {
 }
 
 .conversation-turn.pending {
-  opacity: 0.96;
+  opacity: 1;
 }
 
 .conversation-turn-head,
@@ -1669,7 +1697,7 @@ pre {
 
 .conversation-bubble-text {
   font-size: 14px;
-  color: #f2f6fb;
+  color: var(--text);
   word-break: break-word;
   line-height: 1.6;
 }
@@ -2231,12 +2259,6 @@ pre {
 
 .input-main-head > div {
   min-width: 0;
-}
-
-.input-main-head .input-head-model {
-  min-width: min(100%, 300px);
-  max-width: 340px;
-  margin-left: auto;
 }
 
 .input-main-head .panel-tip {
@@ -3477,13 +3499,6 @@ pre {
     align-items: stretch;
   }
 
-  .input-main-head .input-head-model {
-    min-width: 0;
-    max-width: none;
-    width: 100%;
-    margin-left: 0;
-  }
-
   .input-sidebar {
     padding: 10px;
   }
@@ -3526,194 +3541,4 @@ pre {
   .guard-actions button {
     flex: 1 1 calc(50% - 6px);
   }
-}
-
-/* Final theme lock for visualization pane: keep tab2 background consistent with tab1 theme */
-body[data-input-theme='light'] .visualization-frame {
-  --bg: #edf1f6;
-  --panel: #ffffff;
-  --panel-2: #edf1f6;
-  --line: #d9dee6;
-  --line-strong: #aebbd0;
-  --text: #0d1117;
-  --muted: #4e5c6e;
-  --system: #4e5c6e;
-  background: #f4f5f7 !important;
-  border-color: #d9dee6 !important;
-  color: var(--text) !important;
-}
-
-body[data-input-theme='light'] .visualization-frame .stats-strip,
-body[data-input-theme='light'] .visualization-frame .panel,
-body[data-input-theme='light'] .visualization-frame .inspect-card,
-body[data-input-theme='light'] .visualization-frame .timeline-group-card,
-body[data-input-theme='light'] .visualization-frame .json-preview-card,
-body[data-input-theme='light'] .visualization-frame .json-viewer {
-  background: #ffffff !important;
-  border-color: #d9dee6 !important;
-}
-
-body[data-input-theme='light'] .visualization-frame .detail-scroll,
-body[data-input-theme='light'] .visualization-frame .detail-tabbar,
-body[data-input-theme='light'] .visualization-frame .event-list,
-body[data-input-theme='light'] .visualization-frame .timeline-group-events,
-body[data-input-theme='light'] .visualization-frame .timeline-group-summary {
-  background: #edf1f6 !important;
-}
-
-body[data-input-theme='light'] .visualization-frame .detail-tab {
-  background: #ffffff !important;
-  border-color: #b8c6d8 !important;
-  color: #243549 !important;
-}
-
-body[data-input-theme='light'] .visualization-frame .detail-tab:hover {
-  background: #f1f6ff !important;
-  border-color: #8db5f2 !important;
-  color: #1b2c42 !important;
-}
-
-body[data-input-theme='light'] .visualization-frame .detail-tab.active {
-  background: #dceaff !important;
-  border-color: #67a3f2 !important;
-  color: #12243a !important;
-}
-
-body[data-input-theme='light'] .visualization-frame .detail-tab[aria-pressed='true'] {
-  background: #dceaff !important;
-  border-color: #67a3f2 !important;
-  color: #12243a !important;
-}
-
-body[data-input-theme='light'] .visualization-frame .panel-tip,
-body[data-input-theme='light'] .visualization-frame .event-time,
-body[data-input-theme='light'] .visualization-frame .event-type,
-body[data-input-theme='light'] .visualization-frame .event-summary,
-body[data-input-theme='light'] .visualization-frame .hero-kicker,
-body[data-input-theme='light'] .visualization-frame .hero-sub,
-body[data-input-theme='light'] .visualization-frame .fact-label,
-body[data-input-theme='light'] .visualization-frame .message-role,
-body[data-input-theme='light'] .visualization-frame .json-preview-text,
-body[data-input-theme='light'] .visualization-frame .json-plain,
-body[data-input-theme='light'] .visualization-frame .json-kind,
-body[data-input-theme='light'] .visualization-frame .json-empty,
-body[data-input-theme='light'] .visualization-frame .protocol-round-sub,
-body[data-input-theme='light'] .visualization-frame .protocol-step-label,
-body[data-input-theme='light'] .visualization-frame .protocol-step-note,
-body[data-input-theme='light'] .visualization-frame .protocol-input-index,
-body[data-input-theme='light'] .visualization-frame .protocol-section-label,
-body[data-input-theme='light'] .visualization-frame .protocol-input-type,
-body[data-input-theme='light'] .visualization-frame .protocol-input-call {
-  color: var(--muted) !important;
-}
-
-body[data-input-theme='light'] .visualization-frame .event-title,
-body[data-input-theme='light'] .visualization-frame .hero-title,
-body[data-input-theme='light'] .visualization-frame .hero-highlight-value,
-body[data-input-theme='light'] .visualization-frame .fact-value,
-body[data-input-theme='light'] .visualization-frame .message-text,
-body[data-input-theme='light'] .visualization-frame .request-mini-value,
-body[data-input-theme='light'] .visualization-frame .json-summary,
-body[data-input-theme='light'] .visualization-frame .json-key,
-body[data-input-theme='light'] .visualization-frame .json-value,
-body[data-input-theme='light'] .visualization-frame .protocol-round-title,
-body[data-input-theme='light'] .visualization-frame .protocol-step-title,
-body[data-input-theme='light'] .visualization-frame .protocol-step-body,
-body[data-input-theme='light'] .visualization-frame .protocol-input-body {
-  color: var(--text) !important;
-}
-
-body[data-input-theme='light'] .visualization-frame .json-value.string,
-body[data-input-theme='light'] .visualization-frame .json-value.number,
-body[data-input-theme='light'] .visualization-frame .json-value.boolean,
-body[data-input-theme='light'] .visualization-frame .json-value.null {
-  color: var(--text) !important;
-}
-
-body[data-input-theme='dark'] .visualization-frame {
-  --bg: #0d1218;
-  --panel: #131b24;
-  --panel-2: #0f1620;
-  --line: #253243;
-  --line-strong: #3f5268;
-  --text: #f4f8ff;
-  --muted: #c3cede;
-  --system: #c3cede;
-  background: #0d1218 !important;
-  border-color: #253243 !important;
-  color: var(--text) !important;
-}
-
-body[data-input-theme='dark'] .visualization-frame .stats-strip,
-body[data-input-theme='dark'] .visualization-frame .panel,
-body[data-input-theme='dark'] .visualization-frame .inspect-card,
-body[data-input-theme='dark'] .visualization-frame .timeline-group-card,
-body[data-input-theme='dark'] .visualization-frame .json-preview-card,
-body[data-input-theme='dark'] .visualization-frame .json-viewer {
-  background: #131b24 !important;
-  border-color: #253243 !important;
-}
-
-body[data-input-theme='dark'] .visualization-frame .detail-scroll,
-body[data-input-theme='dark'] .visualization-frame .detail-tabbar,
-body[data-input-theme='dark'] .visualization-frame .event-list,
-body[data-input-theme='dark'] .visualization-frame .timeline-group-events,
-body[data-input-theme='dark'] .visualization-frame .timeline-group-summary {
-  background: #0f1620 !important;
-}
-
-body[data-input-theme='dark'] .visualization-frame .detail-tab {
-  background: #0f1722 !important;
-  border-color: #2c3c51 !important;
-  color: #b8cadf !important;
-}
-
-body[data-input-theme='dark'] .visualization-frame .detail-tab.active {
-  background: #173252 !important;
-  border-color: #6ea6f1 !important;
-  color: #e8f1ff !important;
-}
-
-body[data-input-theme='dark'] .visualization-frame .detail-tab[aria-pressed='true'] {
-  background: #173252 !important;
-  border-color: #6ea6f1 !important;
-  color: #e8f1ff !important;
-}
-
-body[data-input-theme='dark'] .visualization-frame .panel-tip,
-body[data-input-theme='dark'] .visualization-frame .event-time,
-body[data-input-theme='dark'] .visualization-frame .event-type,
-body[data-input-theme='dark'] .visualization-frame .event-summary,
-body[data-input-theme='dark'] .visualization-frame .hero-kicker,
-body[data-input-theme='dark'] .visualization-frame .hero-sub,
-body[data-input-theme='dark'] .visualization-frame .fact-label,
-body[data-input-theme='dark'] .visualization-frame .message-role,
-body[data-input-theme='dark'] .visualization-frame .json-preview-text,
-body[data-input-theme='dark'] .visualization-frame .json-plain,
-body[data-input-theme='dark'] .visualization-frame .json-kind,
-body[data-input-theme='dark'] .visualization-frame .json-empty,
-body[data-input-theme='dark'] .visualization-frame .protocol-round-sub,
-body[data-input-theme='dark'] .visualization-frame .protocol-step-label,
-body[data-input-theme='dark'] .visualization-frame .protocol-step-note,
-body[data-input-theme='dark'] .visualization-frame .protocol-input-index,
-body[data-input-theme='dark'] .visualization-frame .protocol-section-label,
-body[data-input-theme='dark'] .visualization-frame .protocol-input-type,
-body[data-input-theme='dark'] .visualization-frame .protocol-input-call {
-  color: var(--muted) !important;
-}
-
-body[data-input-theme='dark'] .visualization-frame .event-title,
-body[data-input-theme='dark'] .visualization-frame .hero-title,
-body[data-input-theme='dark'] .visualization-frame .hero-highlight-value,
-body[data-input-theme='dark'] .visualization-frame .fact-value,
-body[data-input-theme='dark'] .visualization-frame .message-text,
-body[data-input-theme='dark'] .visualization-frame .request-mini-value,
-body[data-input-theme='dark'] .visualization-frame .json-summary,
-body[data-input-theme='dark'] .visualization-frame .json-key,
-body[data-input-theme='dark'] .visualization-frame .json-value,
-body[data-input-theme='dark'] .visualization-frame .protocol-round-title,
-body[data-input-theme='dark'] .visualization-frame .protocol-step-title,
-body[data-input-theme='dark'] .visualization-frame .protocol-step-body,
-body[data-input-theme='dark'] .visualization-frame .protocol-input-body {
-  color: var(--text) !important;
 }

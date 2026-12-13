@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  buildConversationPrompt,
   buildStartCommand,
   buildTaskPromptWithAttachments,
   deriveModelTraceEvents,
@@ -19,16 +18,26 @@ test('buildStartCommand converts explicit natural-language command into codex ex
   );
 
   assert.match(command, /^'codex' exec --json -m 'gpt-5\.3-codex'/);
-  assert.match(command, /'写一个java二分类排序算法' --skip-git-repo-check$/);
+  assert.match(command, /--skip-git-repo-check -- '写一个java二分类排序算法'$/);
 });
 
 test('buildStartCommand keeps explicit shell command', () => {
   assert.equal(buildStartCommand({ command: 'npm test' }, 'codex'), 'npm test');
 });
 
+test('attachment-only inputs use native exec rather than interactive mode', () => {
+  const file = { id: 'file', name: 'test.pdf', kind: 'file', path: '/tmp/test.pdf' };
+  const command = buildStartCommand({ attachments: [file] }, 'codex');
+  assert.match(command, /exec --json/);
+  assert.match(command, /Attached local inputs/);
+  assert.match(command, /test\.pdf/);
+  const image = buildStartCommand({ attachments: [{ ...file, kind: 'image', path: '/tmp/image.png' }] }, 'codex');
+  assert.match(image, /exec --json --image '\/tmp\/image.png' --skip-git-repo-check -- ''$/);
+});
+
 test('buildStartCommand builds task command when task is provided', () => {
   const command = buildStartCommand({ task: 'fix failing test' }, 'codex');
-  assert.equal(command, "'codex' exec --json 'fix failing test' --skip-git-repo-check");
+  assert.equal(command, "'codex' exec --json --skip-git-repo-check -- 'fix failing test'");
 });
 
 test('buildStartCommand falls back to system default model', () => {
@@ -40,65 +49,16 @@ test('buildStartCommand falls back to system default model', () => {
     }
   );
 
-  assert.equal(command, "'codex' exec --json -m 'gpt-5.4' 'say hi' --skip-git-repo-check");
+  assert.equal(command, "'codex' exec --json -m 'gpt-5.4' --skip-git-repo-check -- 'say hi'");
 });
 
-test('buildConversationPrompt injects compacted and recent turns', () => {
-  const prompt = buildConversationPrompt('Continue with the fix', {
-    compacted_summary: 'We already narrowed the bug down to websocket buffering.',
-    compacted_turn_count: 3,
-    turns: [
-      {
-        user: 'What is failing?',
-        assistant: 'The websocket closes before response.completed.',
-        tools: [
-          {
-            kind: 'web_search_call',
-            status: 'completed',
-            call: '上海天气',
-            response: '今天多云，气温 18C。'
-          }
-        ]
-      },
-      {
-        user: 'How do we fix it?',
-        assistant: 'Buffer frames until upstream open.'
-      }
-    ]
-  });
-
-  assert.match(prompt, /Continue this Codex conversation\./);
-  assert.match(prompt, /Compacted context from 3 earlier turn\(s\):/);
-  assert.match(prompt, /Recent conversation turns:/);
-  assert.match(prompt, /Turn 1 user:/);
-  assert.match(prompt, /Turn 1 tool chain:/);
-  assert.match(prompt, /Tool 1 \(web_search_call\) \[completed\]/);
-  assert.match(prompt, /response:\n今天多云，气温 18C。/);
-  assert.match(prompt, /New user request:\nContinue with the fix/);
-});
-
-test('buildStartCommand includes multi-turn conversation context', () => {
-  const command = buildStartCommand(
-    {
-      task: 'Implement the UI polish',
-      conversation: {
-        compacted_summary: 'We already landed the proxy trace view.',
-        compacted_turn_count: 2,
-        turns: [
-          {
-            user: 'Can you make the request cards clearer?',
-            assistant: 'Yes, I grouped request, response, and tool stages by round.'
-          }
-        ]
-      }
-    },
-    'codex'
-  );
-
-  assert.match(command, /Continue this Codex conversation\./);
-  assert.match(command, /Compacted context from 2 earlier turn\(s\):/);
-  assert.match(command, /Recent conversation turns:/);
-  assert.match(command, /Implement the UI polish/);
+test('native resume sends only the new user prompt and explicit thread ID', () => {
+  const id = '01234567-89ab-cdef-0123-456789abcdef';
+  assert.equal(buildStartCommand({ task: 'Continue the fix', thread_id: id }, 'codex'), `\'codex\' exec resume --json --skip-git-repo-check -- '${id}' 'Continue the fix'`);
+  assert.throws(() => buildStartCommand({ task: 'hello', conversation: { turns: [{ user: 'old prompt' }] } }, 'codex'), /Legacy context replay is disabled/);
+  assert.throws(() => buildStartCommand({ task: 'summary', compact_request: { keep: 2 } }, 'codex'), /Legacy context replay/);
+  assert.throws(() => buildStartCommand({ task: 'hello', thread_id: '--last' }, 'codex'), /Invalid native Codex thread/);
+  assert.throws(() => buildStartCommand({ task: 'hello', thread_id: 'fake; echo unsafe' }, 'codex'), /Invalid native Codex thread/);
 });
 
 test('buildTaskPromptWithAttachments appends attachment manifest', () => {
@@ -118,7 +78,7 @@ test('buildTaskPromptWithAttachments appends attachment manifest', () => {
   assert.match(prompt, /screenshot\.png \(image, image\/png, 2\.0 KB\): \/tmp\/codex-viewer-inputs\/abc\/01-screenshot\.png/);
 });
 
-test('buildStartCommand injects attachments into task prompt', () => {
+test('buildStartCommand passes images via the native image option instead of prose', () => {
   const command = buildStartCommand(
     {
       task: 'review this image',
@@ -137,7 +97,8 @@ test('buildStartCommand injects attachments into task prompt', () => {
     'codex'
   );
 
-  assert.match(command, /Attached local inputs for this request:/);
+  assert.doesNotMatch(command, /Attached local inputs for this request:/);
+  assert.match(command, /--image '\/tmp\/codex-viewer-inputs\/batch\/01-ui.png'/);
   assert.match(command, /\/tmp\/codex-viewer-inputs\/batch\/01-ui\.png/);
 });
 
@@ -182,6 +143,17 @@ test('deriveModelTraceEvents creates model request event from response.create fr
   assert.equal(events[0].payload.normalized_request?.messages?.[0]?.text, 'say hi');
 });
 
+test('model errors expose the upstream message instead of the websocket direction', () => {
+  const [event] = deriveModelTraceEvents({
+    category: 'network', type: 'network.ws.frame',
+    url: 'wss://chatgpt.com/backend-api/codex/responses',
+    summary: 'WS upstream->client',
+    body_json: { type: 'error', error: { code: 'model_not_found', message: 'Selected model is not supported by this account.' } }
+  });
+  assert.equal(event.category, 'error');
+  assert.equal(event.summary, 'Selected model is not supported by this account.');
+});
+
 test('deriveModelTraceEvents falls back to extractMessageBody when source message body is missing', () => {
   let seq = 0;
   const events = deriveModelTraceEvents(
@@ -213,7 +185,7 @@ test('deriveModelTraceEvents falls back to extractMessageBody when source messag
   assert.equal(events[0].message_body?.messages?.[0]?.role, 'instructions');
   assert.match(events[0].message_body?.messages?.[0]?.text || '', /You are Codex/);
   assert.equal(events[0].payload.raw_input_count, 0);
-  assert.equal(events[0].payload.request_phase, 'setup');
+  assert.equal(events[0].payload.request_phase, 'initial');
   assert.equal(events[0].payload.normalized_request?.messages?.[0]?.role, 'instructions');
 });
 

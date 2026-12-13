@@ -23,14 +23,10 @@ import {
 
 import {
   nowIso,
-  toSafeText,
   redactHeaders,
   normalizeHeaders,
   getProxyAgent,
-  sanitizeForwardHeaders,
-  sanitizeBridgeHeaders,
-  normalizeSlashes,
-  isResponsesBridgePath
+  sanitizeForwardHeaders
 } from './utils.js';
 
 import {
@@ -49,11 +45,6 @@ import {
   summarizeProxyError,
   buildProxyErrorBody
 } from './errors.js';
-
-import {
-  parseSseChunkBuffer,
-  buildResponsesCreateBody
-} from './sse-parser.js';
 
 import {
   relayWsClose,
@@ -105,7 +96,7 @@ export class DirectBackendProxy {
     getRunId = () => 0
   } = {}) {
     this.host = String(host || '127.0.0.1');
-    this.port = Number.parseInt(String(port || 39200), 10);
+    this.port = Number.parseInt(String(port ?? 39200), 10);
     this.openAiOrigin = String(openAiOrigin || DEFAULT_OPENAI_ORIGIN).replace(/\/$/, '');
     this.chatgptOrigin = String(chatgptOrigin || DEFAULT_CHATGPT_ORIGIN).replace(/\/$/, '');
     this.upstreamTimeoutMs = Number.parseInt(String(upstreamTimeoutMs), 10);
@@ -122,6 +113,7 @@ export class DirectBackendProxy {
     this.listening = false;
     this.boundPort = null;
     this.eventSeq = 0;
+    this.requestRuns = new Map();
   }
 
   /**
@@ -161,13 +153,17 @@ export class DirectBackendProxy {
    */
   emitNetworkEvent(partial) {
     this.eventSeq += 1;
+    const requestId = partial.request_id;
+    if (requestId && !this.requestRuns.has(requestId)) this.requestRuns.set(requestId, this.getRunId());
+    const runId = this.requestRuns.get(requestId) ?? this.getRunId();
     this.onEvent({
-      id: `network-${this.getRunId()}-${this.eventSeq}`,
+      id: `network-${runId}-${this.eventSeq}`,
       timestamp: nowIso(),
-      runId: this.getRunId(),
+      runId,
       category: 'network',
       ...partial
     });
+    if (['network.response', 'network.ws.close', 'network.error'].includes(partial.type)) this.requestRuns.delete(requestId);
   }
 
   /**
@@ -258,11 +254,11 @@ export class DirectBackendProxy {
     const headers = sanitizeForwardHeaders(req.headers || {});
     headers.host = upstream.host;
 
-    const upstreamReq = https.request(
+    const upstreamReq = (upstream.protocol === 'http:' ? http : https).request(
       {
         protocol: upstream.protocol,
         hostname: upstream.hostname,
-        port: upstream.port || 443,
+        port: upstream.port || (upstream.protocol === 'http:' ? 80 : 443),
         method: req.method || 'GET',
         path: `${upstream.pathname}${upstream.search}`,
         headers,
@@ -419,11 +415,6 @@ export class DirectBackendProxy {
       chatgptOrigin: this.chatgptOrigin
     });
 
-    if (isResponsesBridgePath(normalizeSlashes(new URL(String(req.url || '/'), 'http://localhost').pathname || '/'))) {
-      this.handleResponsesBridgeWs(clientWs, req, reqId, target);
-      return;
-    }
-
     const targetWsUrl = `${getWsBaseUrl(target.origin)}${target.path}`;
 
     const wsHeaders = sanitizeForwardHeaders(req.headers || {});
@@ -489,7 +480,8 @@ export class DirectBackendProxy {
         upstreamWs.send(data, { binary: isBinary });
       } else if (upstreamWs.readyState === WebSocket.CONNECTING) {
         if (pendingClientFrames.length >= 64) {
-          pendingClientFrames.shift();
+          clientWs.close(1013, 'Proxy upstream is not ready; no buffered frames were dropped');
+          return;
         }
         pendingClientFrames.push({
           data: Buffer.isBuffer(data) ? Buffer.from(data) : String(data),
@@ -577,243 +569,4 @@ export class DirectBackendProxy {
     upstreamWs.on('error', handleWsError('server'));
   }
 
-  /**
-   * Handle responses bridge WebSocket (SSE over WS)
-   * @param {WebSocket} clientWs
-   * @param {http.IncomingMessage} req
-   * @param {string} reqId
-   * @param {{ origin: string, path: string, url: string }} target
-   */
-  handleResponsesBridgeWs(clientWs, req, reqId, target) {
-    const targetUrl = target.url;
-    const targetHttp = new URL(targetUrl);
-    const bridgeHeaders = sanitizeBridgeHeaders(req.headers || {});
-    bridgeHeaders.host = targetHttp.host;
-
-    let upstreamReq = null;
-    let upstreamRes = null;
-    let requestStarted = false;
-    let requestFinished = false;
-    let sseBuffer = '';
-
-    const stopUpstream = (error) => {
-      if (upstreamRes && typeof upstreamRes.destroy === 'function') {
-        try { upstreamRes.destroy(error); } catch { /* ignore */ }
-      }
-      if (upstreamReq && typeof upstreamReq.destroy === 'function') {
-        try { upstreamReq.destroy(error); } catch { /* ignore */ }
-      }
-    };
-
-    const emitClientFrame = (payloadText) => {
-      if (clientWs.readyState === WebSocket.OPEN) {
-        clientWs.send(payloadText);
-      }
-
-      this.emitNetworkEvent({
-        type: 'network.ws.frame',
-        summary: `WS upstream->client ${targetUrl}`,
-        request_id: reqId,
-        direction: 'server_to_client',
-        url: targetUrl,
-        ...enrichWsFrame(payloadText, false, this.maxWsBytes, this.maxJsonBytes)
-      });
-    };
-
-    const failBridge = (error) => {
-      const detail = summarizeProxyError(error, targetUrl);
-      this.onError(detail);
-      this.onUpstreamStatus({
-        state: 'error',
-        url: targetUrl,
-        at: nowIso(),
-        ...detail
-      });
-      this.emitNetworkEvent({
-        type: 'network.ws.error',
-        summary: `WS bridge error: ${detail.summary}`,
-        request_id: reqId,
-        direction: 'server',
-        url: targetUrl,
-        message: detail.message,
-        error_code: detail.code
-      });
-      if (clientWs.readyState === WebSocket.OPEN) {
-        clientWs.send(
-          JSON.stringify({
-            type: 'error',
-            message: detail.summary
-          })
-        );
-      }
-      relayWsClose(clientWs, 1011, detail.summary);
-    };
-
-    this.emitNetworkEvent({
-      type: 'network.ws.open',
-      summary: `WS bridge open ${targetUrl}`,
-      request_id: reqId,
-      url: targetUrl
-    });
-
-    clientWs.on('message', (data, isBinary) => {
-      const frameText = isBinary ? '' : toSafeText(data);
-
-      this.emitNetworkEvent({
-        type: 'network.ws.frame',
-        summary: `WS client->bridge ${targetUrl}`,
-        request_id: reqId,
-        direction: 'client_to_server',
-        url: targetUrl,
-        ...enrichWsFrame(data, isBinary, this.maxWsBytes, this.maxJsonBytes)
-      });
-
-      if (requestStarted) {
-        const parsed = JSON.parse(frameText);
-        if (parsed?.type === 'response.cancel') {
-          stopUpstream(new Error('response canceled by client'));
-        }
-        return;
-      }
-
-      const requestBody = buildResponsesCreateBody(frameText);
-      if (!requestBody) {
-        failBridge(new Error('invalid response.create websocket frame'));
-        return;
-      }
-
-      requestStarted = true;
-      const requestHeaders = redactHeaders(normalizeHeaders(bridgeHeaders));
-      const requestBodyText = JSON.stringify(requestBody);
-      const requestCaptured = enrichSerializedBody(
-        {
-          body_text: requestBodyText,
-          body_base64: null,
-          body_encoding: 'utf8',
-          body_bytes: Buffer.byteLength(requestBodyText, 'utf8'),
-          body_truncated: false
-        },
-        { 'content-type': 'application/json' },
-        { maxJsonBytes: this.maxJsonBytes }
-      );
-
-      this.emitNetworkEvent({
-        type: 'network.request',
-        summary: `POST ${targetUrl}`,
-        request_id: reqId,
-        method: 'POST',
-        url: targetUrl,
-        headers: requestHeaders,
-        ...requestCaptured
-      });
-
-      upstreamReq = https.request(
-        {
-          protocol: targetHttp.protocol,
-          hostname: targetHttp.hostname,
-          port: targetHttp.port || 443,
-          method: 'POST',
-          path: `${targetHttp.pathname}${targetHttp.search}`,
-          headers: bridgeHeaders,
-          agent: getProxyAgent(targetUrl)
-        },
-        (response) => {
-          upstreamRes = response;
-          this.onUpstreamStatus({
-            state: 'ok',
-            url: targetUrl,
-            at: nowIso()
-          });
-
-          const responseHeaders = redactHeaders(normalizeHeaders(response.headers || {}));
-          this.emitNetworkEvent({
-            type: 'network.response',
-            summary: `${response.statusCode || '-'} POST ${targetUrl}`,
-            request_id: reqId,
-            method: 'POST',
-            url: targetUrl,
-            status: response.statusCode || null,
-            headers: responseHeaders,
-            body_text: null,
-            body_base64: null,
-            body_encoding: 'utf8',
-            body_bytes: null,
-            body_truncated: false,
-            body_json: null,
-            body_json_truncated: false,
-            body_preview: null,
-            message_body: null,
-            usage: null
-          });
-
-          response.setEncoding('utf8');
-          response.on('data', (chunk) => {
-            sseBuffer += chunk;
-            const parsed = parseSseChunkBuffer(sseBuffer);
-            sseBuffer = parsed.remaining;
-
-            for (const eventText of parsed.events) {
-              if (!eventText || eventText === '[DONE]') {
-                continue;
-              }
-              emitClientFrame(eventText);
-            }
-          });
-
-          response.on('end', () => {
-            requestFinished = true;
-            if (sseBuffer.trim()) {
-              const parsed = parseSseChunkBuffer(`${sseBuffer}\n\n`);
-              sseBuffer = '';
-              for (const eventText of parsed.events) {
-                if (!eventText || eventText === '[DONE]') {
-                  continue;
-                }
-                emitClientFrame(eventText);
-              }
-            }
-            relayWsClose(clientWs, 1000, '');
-          });
-
-          response.on('error', failBridge);
-        }
-      );
-
-      upstreamReq.setTimeout(this.upstreamTimeoutMs, () => {
-        const error = new Error(`upstream request timeout after ${this.upstreamTimeoutMs}ms`);
-        error.code = 'ETIMEDOUT';
-        stopUpstream(error);
-      });
-
-      upstreamReq.on('error', failBridge);
-      upstreamReq.end(requestBodyText);
-    });
-
-    clientWs.on('close', (code, reason) => {
-      if (!requestFinished) {
-        stopUpstream(new Error('client websocket closed'));
-      }
-      this.emitNetworkEvent({
-        type: 'network.ws.close',
-        summary: `WS client close ${targetUrl}`,
-        request_id: reqId,
-        direction: 'client',
-        close_code: code || null,
-        close_reason: Buffer.isBuffer(reason) ? reason.toString('utf8') : String(reason || '')
-      });
-    });
-
-    clientWs.on('error', (error) => {
-      stopUpstream(error);
-      this.emitNetworkEvent({
-        type: 'network.ws.error',
-        summary: `WS client error: ${String(error?.message || error)}`,
-        request_id: reqId,
-        direction: 'client',
-        url: targetUrl,
-        message: String(error?.message || error || 'unknown client websocket error'),
-        error_code: error?.code || null
-      });
-    });
-  }
 }

@@ -1,6 +1,7 @@
 import express from 'express';
 import http from 'node:http';
 import fs from 'node:fs/promises';
+import { accessSync, statSync, constants as fsConstants } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -9,14 +10,20 @@ import { WebSocketServer, WebSocket } from 'ws';
 import { isLikelyTaskText } from './live/command.js';
 import { TerminalSession, inspectWorkspace, mirrorWorkspace } from './live/terminal-session.js';
 import { accumulateCodexStats, createCodexEventParser, defaultCodexStats } from './live/codex-events.js';
-import { DirectBackendProxy, extractMessageBody, injectCodexBaseUrl, parseSseChunkBuffer } from './live/direct-proxy.js';
+import { DirectBackendProxy, extractMessageBody, injectCodexBaseUrl, parseSseChunkBuffer, safeJsonStringify } from './live/direct-proxy.js';
+import { DEFAULT_MAX_BODY_BYTES, DEFAULT_MAX_WS_BYTES, DEFAULT_MAX_JSON_BYTES } from './live/proxy/constants.js';
+import { readLocalModels } from './live/local-models.js';
+import { resolveCodexBinary } from './live/codex-binary.js';
+import { createNativeContextReader } from './live/native-context.js';
+import { retainCaptureEvent, isContextEvidence } from '../public/capture-retention.js';
+import { openCaptureStore } from './live/capture-store.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const projectRoot = path.resolve(__dirname, '..');
 const publicDir = path.resolve(projectRoot, 'public');
-const defaultCodexConfigPath = path.join(os.homedir(), '.codex', 'config.toml');
-const DEFAULT_MAX_CONVERSATION_TURNS = 6;
+const defaultCodexHome = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
+const defaultCodexConfigPath = path.join(defaultCodexHome, 'config.toml');
 
 function safeJsonParse(text) {
   try {
@@ -445,8 +452,7 @@ function buildResponsesRequestEvent(sourceEvent, body, { runId, nextSeq, protoco
   const toolCount = Array.isArray(body.tools) ? body.tools.length : 0;
   const normalizedMessages = Array.isArray(messageBody?.messages) ? messageBody.messages : [];
   const protocol = deriveRequestProtocol(body);
-  const meaningfulMessages = normalizedMessages.filter((entry) => String(entry?.role || '').trim().toLowerCase() !== 'instructions');
-  if (protocol.request_phase === 'initial' && protocol.input_item_count === 0 && meaningfulMessages.length === 0) {
+  if (body.generate === false) {
     protocol.request_phase = 'setup';
     protocol.context_mode = 'setup_prewarm';
     protocol.protocol_note =
@@ -485,7 +491,7 @@ function buildResponsesRequestEvent(sourceEvent, body, { runId, nextSeq, protoco
   ];
 }
 
-function buildToolDerivedEvent(sourceEvent, body, { runId, nextSeq, item, protocolFamily, transport, responseId = null }) {
+function buildToolDerivedEvent(sourceEvent, body, { runId, nextSeq, item, protocolFamily, transport, responseId = null, outputSource = 'output_item.done' }) {
   const itemType = String(item?.type || 'tool');
   const summary = extractReadableText(item) || `Tool call completed: ${itemType}`;
   return buildDerivedEvent({
@@ -499,6 +505,7 @@ function buildToolDerivedEvent(sourceEvent, body, { runId, nextSeq, item, protoc
       protocol_family: protocolFamily,
       transport,
       response_id: responseId,
+      output_source: outputSource,
       item_id: item?.id || null,
       item_type: itemType,
       item
@@ -540,6 +547,13 @@ function deriveResponsesBodyEvents(sourceEvent, body, { runId, nextSeq, directio
     return [];
   }
 
+  if (type === 'response.created') {
+    return [buildDerivedEvent({ runId, nextSeq, category: 'response', type: 'model.response.started',
+      summary: 'Model response started', sourceEvent,
+      payload: { protocol_family: protocolFamily, transport, response_id: body.response?.id || null }
+    })];
+  }
+
   if (type === 'response.output_text.delta') {
     return [
       buildDerivedEvent({
@@ -576,6 +590,7 @@ function deriveResponsesBodyEvents(sourceEvent, body, { runId, nextSeq, directio
           response_id: body.response_id || null,
           item_id: body.item?.id || null,
           message: body.item,
+          output_source: 'output_item.done',
           text
         }
       })
@@ -601,18 +616,28 @@ function deriveResponsesBodyEvents(sourceEvent, body, { runId, nextSeq, directio
     return [buildResponseCompletedEvent(sourceEvent, response, { runId, nextSeq, usage, protocolFamily, transport })];
   }
 
-  if (type === 'error') {
+  if (type === 'response.output_item.done' && body.item) {
+    return [buildDerivedEvent({ runId, nextSeq, category: 'response', type: 'model.response.item',
+      summary: `Model output: ${body.item.type || 'unknown'}`, sourceEvent,
+      payload: { protocol_family: protocolFamily, transport, response_id: body.response_id || null, output_source: 'output_item.done', item: body.item }
+    })];
+  }
+
+  if (type === 'error' || type === 'response.failed' || type === 'response.incomplete') {
     return [
       buildDerivedEvent({
         runId,
         nextSeq,
         category: 'error',
         type: 'model.response.error',
-        summary: String(body.message || sourceEvent.summary || 'Model response error'),
+        summary: String(body.error?.message || body.response?.error?.message || body.response?.incomplete_details?.reason || body.message || sourceEvent.summary || 'Model response error'),
         sourceEvent,
         payload: {
           protocol_family: protocolFamily,
           transport,
+          response_id: body.response_id || body.response?.id || null,
+          response: body.response || null,
+          status: body.response?.status || null,
           error: body
         }
       })
@@ -649,6 +674,7 @@ function deriveResponsesFinalBodyEvents(sourceEvent, body, { runId, nextSeq, pro
               response_id: body.id || null,
               item_id: item.id || null,
               message: item,
+              output_source: 'response.output',
               text
             }
           })
@@ -664,7 +690,8 @@ function deriveResponsesFinalBodyEvents(sourceEvent, body, { runId, nextSeq, pro
           item,
           protocolFamily,
           transport,
-          responseId: body.id || null
+          responseId: body.id || null,
+          outputSource: 'response.output'
         })
       );
     }
@@ -902,6 +929,7 @@ function buildDerivedEvent({
     summary,
     payload: {
       source_event_id: sourceEvent?.id || null,
+      transport_request_id: sourceEvent?.request_id || null,
       gateway_url: sourceEvent?.url || null,
       ...payload
     }
@@ -923,7 +951,7 @@ export function deriveModelTraceEvents(sourceEvent, { runId = 0, nextSeq = () =>
     return [];
   }
 
-  if (sourceEvent.type === 'network.ws.frame' && isCodexGatewayResponsesUrl(sourceEvent.url || '')) {
+  if (sourceEvent.type === 'network.ws.frame' && (isCodexGatewayResponsesUrl(sourceEvent.url || '') || isResponsesApiUrl(sourceEvent.url || ''))) {
     const body = sourceEvent.body_json;
     if (!body || typeof body !== 'object') {
       return [];
@@ -932,7 +960,7 @@ export function deriveModelTraceEvents(sourceEvent, { runId = 0, nextSeq = () =>
       runId,
       nextSeq,
       direction: sourceEvent.direction,
-      protocolFamily: 'codex_gateway_responses',
+      protocolFamily: isCodexGatewayResponsesUrl(sourceEvent.url || '') ? 'codex_gateway_responses' : 'responses_api',
       transport: 'ws'
     });
   }
@@ -943,7 +971,7 @@ export function deriveModelTraceEvents(sourceEvent, { runId = 0, nextSeq = () =>
       return [];
     }
 
-    if (isResponsesApiUrl(sourceEvent.url || '')) {
+    if (isResponsesApiUrl(sourceEvent.url || '') || isCodexGatewayResponsesUrl(sourceEvent.url || '')) {
       return buildResponsesRequestEvent(sourceEvent, body, {
         runId,
         nextSeq,
@@ -961,7 +989,7 @@ export function deriveModelTraceEvents(sourceEvent, { runId = 0, nextSeq = () =>
   }
 
   if (sourceEvent.type === 'network.response') {
-    if (isResponsesApiUrl(sourceEvent.url || '')) {
+    if (isResponsesApiUrl(sourceEvent.url || '') || isCodexGatewayResponsesUrl(sourceEvent.url || '')) {
       const body = sourceEvent.body_json;
       if (body && typeof body === 'object') {
         if (typeof body.type === 'string' && body.type.trim()) {
@@ -1047,131 +1075,13 @@ export function resolveRequestedModel(model, defaultModel = '') {
   return typeof defaultModel === 'string' ? defaultModel.trim() : '';
 }
 
-function normalizeConversationText(value, limit = 2400) {
-  const text = String(value || '').trim();
-  if (!text) {
-    return '';
+function validateNativeTask(message) {
+  if (message.conversation || message.compact_request || message.slash_command === '/compact') {
+    throw new Error('Legacy context replay is disabled. Refresh the viewer and start a native Codex conversation; history must be managed by Codex, not prompt text.');
   }
-  return truncateText(text, limit);
-}
-
-export function normalizeConversationContext(input, { maxTurns = DEFAULT_MAX_CONVERSATION_TURNS } = {}) {
-  if (!input || typeof input !== 'object') {
-    return {
-      turns: [],
-      compacted_summary: '',
-      compacted_turn_count: 0
-    };
+  if (message.thread_id != null && !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(message.thread_id)) {
+    throw new Error('Invalid native Codex thread ID. Refusing to start a replacement conversation.');
   }
-
-  const compacted_summary = normalizeConversationText(input.compacted_summary || input.summary, 7000);
-  const compacted_turn_count = Number.isFinite(input.compacted_turn_count) ? Number(input.compacted_turn_count) : 0;
-  const turns = Array.isArray(input.turns)
-    ? input.turns
-        .map((entry, index) => {
-          if (!entry || typeof entry !== 'object') {
-            return null;
-          }
-          const user = normalizeConversationText(entry.user, 3200);
-          const assistant = normalizeConversationText(entry.assistant, 3200);
-          if (!user && !assistant) {
-            return null;
-          }
-          const tools = Array.isArray(entry.tools)
-            ? entry.tools
-                .map((tool, toolIndex) => {
-                  if (!tool || typeof tool !== 'object') {
-                    return null;
-                  }
-                  const kind = normalizeConversationText(tool.kind, 120);
-                  const status = normalizeConversationText(tool.status, 120);
-                  const call = normalizeConversationText(tool.call, 2200);
-                  const response = normalizeConversationText(tool.response, 2600);
-                  if (!kind && !call && !response) {
-                    return null;
-                  }
-                  return {
-                    id: typeof tool.id === 'string' ? tool.id : `tool-${index + 1}-${toolIndex + 1}`,
-                    kind,
-                    status,
-                    call,
-                    response
-                  };
-                })
-                .filter(Boolean)
-            : [];
-          return {
-            id: typeof entry.id === 'string' ? entry.id : `turn-${index + 1}`,
-            run_id: Number.isFinite(entry.run_id) ? Number(entry.run_id) : null,
-            model: typeof entry.model === 'string' ? entry.model.trim() : '',
-            user,
-            assistant,
-            tools
-          };
-        })
-        .filter(Boolean)
-        .slice(-maxTurns)
-    : [];
-
-  return {
-    turns,
-    compacted_summary,
-    compacted_turn_count
-  };
-}
-
-export function buildConversationPrompt(task, conversation) {
-  const prompt = String(task || '').trim();
-  if (!prompt) {
-    return '';
-  }
-
-  const normalized = normalizeConversationContext(conversation);
-  if (!normalized.turns.length && !normalized.compacted_summary) {
-    return prompt;
-  }
-
-  const sections = ['Continue this Codex conversation.'];
-
-  if (normalized.compacted_summary) {
-    const turnText = normalized.compacted_turn_count > 0 ? `${normalized.compacted_turn_count} earlier turn(s)` : 'earlier turns';
-    sections.push(`Compacted context from ${turnText}:\n${normalized.compacted_summary}`);
-  }
-
-  if (normalized.turns.length) {
-    const turns = normalized.turns
-      .map((turn, index) => {
-        const parts = [`Turn ${index + 1} user:\n${turn.user}`];
-        if (turn.assistant) {
-          parts.push(`Turn ${index + 1} assistant:\n${turn.assistant}`);
-        }
-        if (Array.isArray(turn.tools) && turn.tools.length > 0) {
-          const toolsText = turn.tools
-            .map((tool, toolIndex) => {
-              const toolParts = [
-                `Tool ${toolIndex + 1}${tool.kind ? ` (${tool.kind})` : ''}${tool.status ? ` [${tool.status}]` : ''}`
-              ];
-              if (tool.call) {
-                toolParts.push(`call:\n${tool.call}`);
-              }
-              if (tool.response) {
-                toolParts.push(`response:\n${tool.response}`);
-              }
-              return toolParts.join('\n');
-            })
-            .join('\n\n');
-          if (toolsText) {
-            parts.push(`Turn ${index + 1} tool chain:\n${toolsText}`);
-          }
-        }
-        return parts.join('\n\n');
-      })
-      .join('\n\n');
-    sections.push(`Recent conversation turns:\n${turns}`);
-  }
-
-  sections.push(`New user request:\n${prompt}`);
-  return sections.join('\n\n');
 }
 
 function buildResolvedTaskPrompt(message) {
@@ -1179,40 +1089,48 @@ function buildResolvedTaskPrompt(message) {
   const explicit = String(message?.command || '').trim();
   const taskInput = String(message?.task || '').trim();
   const sourceTask = taskInput || (explicit && isLikelyTaskText(explicit) ? explicit : '');
-  if (!sourceTask) {
+  if (!sourceTask && !attachments.length) {
     return '';
   }
-  const withConversation = buildConversationPrompt(sourceTask, message?.conversation);
-  return buildTaskPromptWithAttachments(withConversation, attachments);
+  return buildTaskPromptWithAttachments(sourceTask, attachments.filter((attachment) => attachment.kind !== 'image'));
 }
 
 export function buildStartCommand(message, codexBin, options = {}) {
+  validateNativeTask(message);
   const explicit = String(message.command || '').trim();
   const model = resolveRequestedModel(message?.model, options?.defaultModel);
   if (explicit) {
     if (!String(message.task || '').trim() && isLikelyTaskText(explicit)) {
       const prompt = buildResolvedTaskPrompt(message);
-      let command = `${shellArg(codexBin || 'codex')} exec --json`;
+      let command = `${shellArg(codexBin || 'codex')} exec${message.thread_id ? ' resume' : ''} --json`;
       if (model) {
         command += ` -m ${shellArg(model)}`;
       }
+      for (const image of normalizeSessionAttachments(message.attachments).filter((entry) => entry.kind === 'image')) command += ` --image ${shellArg(image.path)}`;
+      command = `${appendSkipGitRepoCheck(command)} --`;
+      if (message.thread_id) command += ` ${shellArg(message.thread_id)}`;
       command += ` ${shellArg(prompt)}`;
-      return appendSkipGitRepoCheck(command);
+      return command;
     }
     return explicit;
   }
 
   const task = buildResolvedTaskPrompt(message);
-  if (!task) {
-    return String(codexBin || 'codex');
+  if (!task && !normalizeSessionAttachments(message.attachments).length) {
+    return shellArg(codexBin || 'codex');
   }
 
-  let command = `${shellArg(codexBin || 'codex')} exec --json`;
+  let command = `${shellArg(codexBin || 'codex')} exec${message.thread_id ? ' resume' : ''} --json`;
   if (model) {
     command += ` -m ${shellArg(model)}`;
   }
+  for (const image of normalizeSessionAttachments(message.attachments).filter((entry) => entry.kind === 'image')) command += ` --image ${shellArg(image.path)}`;
+  // --image is variadic. End options before the thread ID and prompt so neither
+  // becomes an image path (and prompts beginning with '-' stay literal).
+  command = `${appendSkipGitRepoCheck(command)} --`;
+  if (message.thread_id) command += ` ${shellArg(message.thread_id)}`;
   command += ` ${shellArg(task)}`;
-  return appendSkipGitRepoCheck(command);
+  return command;
 }
 
 function shouldCloseStdin(message, command) {
@@ -1397,83 +1315,140 @@ export function buildTaskPromptWithAttachments(task, attachments = []) {
 }
 
 function decodeAttachmentContent(file) {
-  const base64 = typeof file?.content_base64 === 'string' ? file.content_base64.trim() : '';
-  if (!base64) {
-    throw new Error('attachment content_base64 is required');
+  const base64 = file?.content_base64;
+  if (typeof base64 !== 'string' || base64.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(base64)) {
+    throw new Error('附件编码无效，请重新选择文件。');
   }
-
-  return Buffer.from(base64, 'base64');
+  const content = Buffer.from(base64, 'base64');
+  if (content.toString('base64') !== base64) throw new Error('附件编码不完整，请重新上传。');
+  return content;
 }
 
-async function storeAttachments(files, { rootDir }) {
+export async function storeAttachments(files, { rootDir }) {
   const normalized = Array.isArray(files) ? files : [];
   if (!normalized.length) {
     return [];
   }
+  if (normalized.length > 20) throw new Error('每批最多上传 20 个附件。');
+  let total = 0;
+  const decoded = normalized.map((file, index) => {
+    const content = decodeAttachmentContent(file);
+    total += content.byteLength;
+    if (total > 20 * 1024 * 1024) throw new Error('每批附件合计不能超过 20 MB，请分批上传。');
+    const originalName = String(file?.name || `attachment-${index + 1}`);
+    const ext = path.extname(path.basename(originalName)).replace(/[^A-Za-z0-9.]/g, '').slice(0, 16);
+    const stem = sanitizeAttachmentName(path.basename(originalName, path.extname(originalName)), 'attachment');
+    const prefix = `${String(index + 1).padStart(2, '0')}-`;
+    const name = `${prefix}${stem.slice(0, 140 - prefix.length - ext.length)}${ext}`;
+    const pdf = content.subarray(0, 1024).includes(Buffer.from('%PDF-'));
+    if (!pdf && (/\.pdf$/i.test(originalName) || file?.type === 'application/pdf')) {
+      throw new Error(`${originalName} 不是可识别的 PDF 文件，请检查文件是否损坏或为空。`);
+    }
+    return { file, content, originalName, name, pdf };
+  });
 
   const batchId = randomUUID();
   const batchDir = path.join(rootDir, batchId);
-  await fs.mkdir(batchDir, { recursive: true });
+  await fs.mkdir(batchDir, { recursive: true, mode: 0o700 });
 
   const stored = [];
-
-  for (const [index, file] of normalized.entries()) {
-    const content = decodeAttachmentContent(file);
-    const originalName = typeof file?.name === 'string' ? file.name.trim() : `attachment-${index + 1}`;
-    const safeName = sanitizeAttachmentName(originalName, `attachment-${index + 1}`);
-    const ext = path.extname(safeName);
-    const stem = path.basename(safeName, ext) || `attachment-${index + 1}`;
-    const finalName = `${String(index + 1).padStart(2, '0')}-${stem}${ext}`.slice(0, 140);
-    const target = path.join(batchDir, finalName);
-    await fs.writeFile(target, content);
-
-    stored.push({
-      id: `upload-${batchId}-${index + 1}`,
-      batch_id: batchId,
-      name: finalName,
-      original_name: originalName,
-      kind: file?.kind === 'image' ? 'image' : 'file',
-      path: target,
-      size: content.byteLength,
-      mime_type: typeof file?.type === 'string' ? file.type : ''
-    });
+  try {
+    for (const [index, { file, content, originalName, name: finalName, pdf }] of decoded.entries()) {
+      const target = path.join(batchDir, finalName);
+      await fs.writeFile(target, content, { mode: 0o600, flag: 'wx' });
+      stored.push({
+        id: `upload-${batchId}-${index + 1}`,
+        batch_id: batchId,
+        name: finalName,
+        original_name: originalName,
+        kind: !pdf && file?.kind === 'image' ? 'image' : 'file',
+        path: target,
+        size: content.byteLength,
+        mime_type: pdf ? 'application/pdf' : typeof file?.type === 'string' ? file.type : '',
+        delivery: !pdf && file?.kind === 'image' ? 'native-image' : 'local-path'
+      });
+    }
+    await fs.writeFile(path.join(batchDir, 'manifest.json'), JSON.stringify({ created_at: isoNow(), attachments: stored }, null, 2), { mode: 0o600 });
+    return stored;
+  } catch (error) {
+    await fs.rm(batchDir, { recursive: true, force: true });
+    throw error;
   }
+}
 
-  await fs.writeFile(
-    path.join(batchDir, 'manifest.json'),
-    JSON.stringify(
-      {
-        created_at: isoNow(),
-        attachments: stored
-      },
-      null,
-      2
-    )
-  );
-
-  return stored;
+export function assertReadableAttachments(attachments = []) {
+  if (!Array.isArray(attachments)) throw new Error('附件列表无效，请重新添加。');
+  for (const attachment of attachments) {
+    const name = String(attachment?.original_name || attachment?.name || '附件');
+    try {
+      if (!path.isAbsolute(attachment?.path || '') || !statSync(attachment.path).isFile()) throw new Error('not a file');
+      accessSync(attachment.path, fsConstants.R_OK);
+    } catch {
+      throw new Error(`${name} 的本地文件已丢失或不可读，请移除后重新上传。任务未发送。`);
+    }
+  }
 }
 
 export async function startServer({ host = '127.0.0.1', port = 3789, options = {} } = {}) {
+  const codexBin = resolveCodexBinary(options.codexBin);
   const app = express();
   const maxEvents = Number.parseInt(String(options.maxEvents || 3000), 10);
   const attachmentRoot = path.resolve(String(options.attachmentDir || path.join(os.tmpdir(), 'codex-viewer-inputs')));
-  const systemDefaults = await readCodexConfigDefaults(String(options.configPath || defaultCodexConfigPath));
+  let systemDefaults = await readCodexConfigDefaults(String(options.configPath || defaultCodexConfigPath));
 
   let events = [];
   let stats = defaultCodexStats();
   let activeRunId = 0;
   let parser = null;
   let localEventSeq = 0;
+  let nativeSession = null;
+  let droppedEvents = 0;
+  let droppedContextEvents = 0;
+  let truncatedPayloads = 0;
+  let decodeErrors = 0;
+  const readNativeContext = createNativeContextReader(path.join(options.codexHome || defaultCodexHome, 'sessions'));
+  let nativeContextKey = '';
+  const captureStore = await openCaptureStore(options.captureFile);
+  if (captureStore?.initial) {
+    const saved = captureStore.initial;
+    events = saved.events;
+    activeRunId = events.reduce((max, event) => Math.max(max, Number(event.runId) || 0), Number(saved.runId) || 0);
+    localEventSeq = events.reduce((max, event) => Math.max(max, Number(event.id.match(/^local-\d+-(\d+)$/)?.[1]) || 0), 0);
+    stats = events.reduce(accumulateCodexStats, defaultCodexStats());
+    nativeSession = saved.native_session || null;
+    droppedEvents = Number(saved.capture?.dropped_events) || 0;
+    // Older snapshots did not distinguish critical eviction. Keep it unknown.
+    droppedContextEvents = saved.capture?.dropped_context_events ?? (droppedEvents ? null : 0);
+    truncatedPayloads = Number(saved.capture?.truncated_payloads) || 0;
+    decodeErrors = Number(saved.capture?.decode_errors) || 0;
+  }
+
+  function checkpointCapture() {
+    captureStore?.schedule(() => ({ events, runId: activeRunId, native_session: nativeSession,
+      capture: { dropped_events: droppedEvents, dropped_context_events: droppedContextEvents, truncated_payloads: truncatedPayloads, decode_errors: decodeErrors } }));
+  }
+
+  function captureStatus() {
+    return { retained_events: events.length, dropped_events: droppedEvents, dropped_context_events: droppedContextEvents, truncated_payloads: truncatedPayloads, decode_errors: decodeErrors, max_events: maxEvents, context_retention: 'session', persistence: captureStore?.status() || { enabled: false } };
+  }
 
   function resetTimeline(runId) {
     activeRunId = runId;
-    events = [];
-    stats = defaultCodexStats();
-    localEventSeq = 0;
     parser = createCodexEventParser({
       runId,
       onEvent(event) {
+        if (event.stream === 'stdout' && event.type === 'thread.started' && nativeSession?.run_id === runId) {
+          const threadId = event.payload?.thread_id;
+          if (typeof threadId === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(threadId)) {
+            if (nativeSession.thread_id && nativeSession.thread_id !== threadId) {
+              terminal.stop();
+              broadcast({ type: 'error', message: 'Codex returned a different thread ID. Stopped rather than silently replacing the requested session.' });
+            } else {
+              nativeSession = { ...nativeSession, thread_id: threadId };
+              broadcast({ type: 'native.session', native_session: nativeSession });
+            }
+          }
+        }
         pushEvent(event);
       }
     });
@@ -1491,9 +1466,9 @@ export async function startServer({ host = '127.0.0.1', port = 3789, options = {
   const proxy = new DirectBackendProxy({
     host: '127.0.0.1',
     port: Number.parseInt(String(options.proxyPort ?? 0), 10),
-    maxBodyBytes: Number.parseInt(String(options.proxyMaxBodyBytes || 512 * 1024), 10),
-    maxWsBytes: Number.parseInt(String(options.proxyMaxWsBytes || 128 * 1024), 10),
-    maxJsonBytes: Number.parseInt(String(options.proxyMaxJsonBytes || 256 * 1024), 10),
+    maxBodyBytes: Number.parseInt(String(options.proxyMaxBodyBytes || DEFAULT_MAX_BODY_BYTES), 10),
+    maxWsBytes: Number.parseInt(String(options.proxyMaxWsBytes || DEFAULT_MAX_WS_BYTES), 10),
+    maxJsonBytes: Number.parseInt(String(options.proxyMaxJsonBytes || DEFAULT_MAX_JSON_BYTES), 10),
     getRunId: () => activeRunId,
     onEvent(event) {
       pushEvent(event);
@@ -1527,8 +1502,11 @@ export async function startServer({ host = '127.0.0.1', port = 3789, options = {
     }
   });
 
+  proxy.eventSeq = events.reduce((max, event) => Math.max(max, Number(event.id.match(/^network-\d+-(\d+)$/)?.[1]) || 0), 0);
+
+  let failedRunRecorded = null;
   const terminal = new TerminalSession({
-    codexBin: String(options.codexBin || 'codex'),
+    codexBin,
     defaultCwd: path.resolve(String(options.workdir || process.cwd())),
     onOutput(output) {
       if (parser && (output.stream === 'stdout' || output.stream === 'stderr')) {
@@ -1539,6 +1517,12 @@ export async function startServer({ host = '127.0.0.1', port = 3789, options = {
     onStatus(status) {
       if (parser && status.state !== 'running') {
         parser.flush();
+      }
+      if (status.state === 'failed' && failedRunRecorded !== activeRunId) {
+        failedRunRecorded = activeRunId;
+        pushLocalEvent({ category: 'error', type: 'session.failed',
+          summary: status.error || `Codex exited with code ${status.exitCode ?? 'unknown'}`,
+          payload: { error: status.error || `Codex exited with code ${status.exitCode ?? 'unknown'}`, exit_code: status.exitCode, signal: status.signal } });
       }
       broadcast({ type: 'status', status });
     }
@@ -1560,28 +1544,29 @@ export async function startServer({ host = '127.0.0.1', port = 3789, options = {
   }
 
   function pushEvent(event) {
-    events.push(event);
+    if (event.body_truncated || event.body_json_truncated) truncatedPayloads++;
+    if (event.body_decode_error) decodeErrors++;
+    const evicted = retainCaptureEvent(events, event, maxEvents);
+    droppedEvents += evicted.length;
+    if (droppedContextEvents != null) droppedContextEvents += evicted.filter(isContextEvidence).length;
     stats = accumulateCodexStats(stats, event);
-    if (events.length > maxEvents) {
-      events.splice(0, events.length - maxEvents);
-    }
-    broadcast({ type: 'codex.event', event, stats });
+    broadcast({ type: 'codex.event', event, evicted_event_ids: evicted.map((entry) => entry.id), stats, capture: captureStatus() });
 
     const derivedEvents = deriveModelTraceEvents(event, {
-      runId: activeRunId,
+      runId: event.runId ?? activeRunId,
       nextSeq: () => {
         localEventSeq += 1;
         return localEventSeq;
       }
     });
     for (const derivedEvent of derivedEvents) {
-      events.push(derivedEvent);
+      const removed = retainCaptureEvent(events, derivedEvent, maxEvents);
+      droppedEvents += removed.length;
+      if (droppedContextEvents != null) droppedContextEvents += removed.filter(isContextEvidence).length;
       stats = accumulateCodexStats(stats, derivedEvent);
-      if (events.length > maxEvents) {
-        events.splice(0, events.length - maxEvents);
-      }
-      broadcast({ type: 'codex.event', event: derivedEvent, stats });
+      broadcast({ type: 'codex.event', event: derivedEvent, evicted_event_ids: removed.map((entry) => entry.id), stats, capture: captureStatus() });
     }
+    checkpointCapture();
   }
 
   function pushLocalEvent(partial) {
@@ -1600,6 +1585,8 @@ export async function startServer({ host = '127.0.0.1', port = 3789, options = {
   function broadcastSnapshot() {
     broadcast({
       type: 'snapshot',
+      native_session: nativeSession,
+      capture: captureStatus(),
       runId: activeRunId,
       status: terminal.getStatus(),
       proxy: proxyStatus,
@@ -1610,9 +1597,44 @@ export async function startServer({ host = '127.0.0.1', port = 3789, options = {
   }
 
   app.use(express.json({ limit: String(options.jsonLimit || '32mb') }));
+  app.use((error, _req, res, next) => {
+    if (error?.type === 'entity.too.large') return res.status(413).json({ error: '附件请求过大，每批文件合计最多 20 MB，请分批上传。' });
+    if (error?.type === 'entity.parse.failed') return res.status(400).json({ error: '请求 JSON 无效，请重新上传。' });
+    next(error);
+  });
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true });
+  });
+
+  app.get('/api/native-context', async (req, res) => {
+    const threadId = nativeSession?.thread_id;
+    const runId = nativeSession?.run_id;
+    if (!threadId || req.query.thread_id !== threadId) return res.status(404).json({ available: false });
+    const context = await readNativeContext(threadId);
+    if (nativeSession?.thread_id !== threadId || nativeSession?.run_id !== runId) return res.status(409).json({ available: false });
+    if (context) {
+      const key = JSON.stringify([runId, context]);
+      if (key !== nativeContextKey) {
+        nativeContextKey = key;
+        pushLocalEvent({ type: 'native.context', category: 'system', summary: 'Native Codex context window snapshot', payload: context });
+      }
+    }
+    res.set('Cache-Control', 'no-store').json({ available: Boolean(context), context });
+  });
+
+  app.get('/api/proxy/connection', (_req, res) => {
+    res.json({
+      base_url: proxyStatus.base_url || null,
+      command: proxyStatus.enabled ? injectCodexBaseUrl(shellArg(codexBin), proxyStatus.base_url) : null,
+      capture: captureStatus()
+    });
+  });
+
+  app.get('/api/models', async (_req, res) => {
+    systemDefaults = await readCodexConfigDefaults(String(options.configPath || defaultCodexConfigPath));
+    const catalog = await readLocalModels(options.modelsCachePath || path.join(defaultCodexHome, 'models_cache.json'));
+    res.set('Cache-Control', 'no-store').json({ ...catalog, defaults: systemDefaults });
   });
 
   app.get('/api/proxy/status', (_req, res) => {
@@ -1698,6 +1720,8 @@ export async function startServer({ host = '127.0.0.1', port = 3789, options = {
 
   app.get('/api/snapshot', (_req, res) => {
     res.json({
+      native_session: nativeSession,
+      capture: captureStatus(),
       runId: activeRunId,
       status: terminal.getStatus(),
       proxy: proxyStatus,
@@ -1709,6 +1733,8 @@ export async function startServer({ host = '127.0.0.1', port = 3789, options = {
 
   app.get('/api/status', (_req, res) => {
     res.json({
+      native_session: nativeSession,
+      capture: captureStatus(),
       runId: activeRunId,
       status: terminal.getStatus(),
       proxy: proxyStatus,
@@ -1741,6 +1767,8 @@ export async function startServer({ host = '127.0.0.1', port = 3789, options = {
 
     send(ws, {
       type: 'snapshot',
+      native_session: nativeSession,
+      capture: captureStatus(),
       runId: activeRunId,
       status: terminal.getStatus(),
       proxy: proxyStatus,
@@ -1759,41 +1787,47 @@ export async function startServer({ host = '127.0.0.1', port = 3789, options = {
       const message = parsed.value;
 
       if (message.type === 'start') {
+        if (terminal.getStatus().state === 'running') {
+          send(ws, { type: 'error', code: 'RUN_IN_PROGRESS', message: 'A task is already running. Wait for it to finish or stop it first.' });
+          return;
+        }
+        let attemptRunId = null;
         try {
+          validateNativeTask(message);
+          assertReadableAttachments(message.attachments);
+          const rawCommand = buildStartCommand(message, codexBin);
           const runId = activeRunId + 1;
           resetTimeline(runId);
+          attemptRunId = runId;
           const attachments = normalizeSessionAttachments(message.attachments);
-          const conversation = normalizeConversationContext(message.conversation);
-          const compactRequest =
-            message?.compact_request && typeof message.compact_request === 'object' ? message.compact_request : null;
-          const isCompactRequest = compactRequest || message?.slash_command === '/compact';
           const explicitCommand = typeof message.command === 'string' ? message.command.trim() : '';
           const taskInput = typeof message.task === 'string' ? message.task.trim() : '';
-          const resolvedTask = taskInput
-            ? buildResolvedTaskPrompt(message)
-            : explicitCommand && isLikelyTaskText(explicitCommand)
-              ? buildResolvedTaskPrompt(message)
-              : null;
+          const isTaskRequest = Boolean(taskInput || (!explicitCommand && attachments.length) || (explicitCommand && isLikelyTaskText(explicitCommand)));
+          const resolvedTask = isTaskRequest ? buildResolvedTaskPrompt(message) : null;
           const resolvedModel = resolveRequestedModel(message.model, systemDefaults.model);
-          const rawCommand = buildStartCommand(message, options.codexBin || 'codex', {
-            defaultModel: systemDefaults.model
-          });
+          // With no explicit override, let Codex resolve its own live configuration.
           const command = injectCodexBaseUrl(rawCommand, proxyStatus?.base_url);
           const closeStdin = shouldCloseStdin(message, command);
           const extraEnv = buildProxyEnv(proxyStatus);
           const requestedCwd = message.cwd ? String(message.cwd) : undefined;
+          nativeSession = isTaskRequest ? {
+            run_id: runId,
+            thread_id: message.thread_id || null,
+            cwd: path.resolve(requestedCwd || terminal.getStatus().cwd),
+            mode: message.thread_id ? 'native-resume' : 'native-new'
+          } : null;
 
           pushLocalEvent({
             category: 'request',
             type: 'session.request',
-            summary: isCompactRequest
-              ? `Compact thread context${compactRequest?.keep != null ? ` (keep ${compactRequest.keep})` : ''}`
-              : resolvedTask
-              ? `Run task: ${truncateText(taskInput || explicitCommand, 140)}`
+            summary: isTaskRequest
+              ? `Run task: ${truncateText(taskInput || explicitCommand || attachments.map((file) => file.original_name).join(', '), 140)}`
               : `Start command: ${truncateText(command, 140)}`,
             payload: {
-              mode: isCompactRequest ? 'compact' : resolvedTask ? 'task' : 'command',
-              task: resolvedTask ? taskInput || explicitCommand || null : null,
+              mode: nativeSession?.mode || 'command',
+              thread_id: nativeSession?.thread_id || null,
+              history_source: 'codex-native-session',
+              task: isTaskRequest ? taskInput || explicitCommand || '' : null,
               resolved_task: resolvedTask,
               command,
               raw_command: rawCommand,
@@ -1801,9 +1835,6 @@ export async function startServer({ host = '127.0.0.1', port = 3789, options = {
               requested_model: typeof message.model === 'string' ? message.model : null,
               model: resolvedModel || null,
               attachments,
-              conversation,
-              slash_command: typeof message?.slash_command === 'string' ? message.slash_command : null,
-              compact_request: compactRequest,
               close_stdin: closeStdin,
               injected_base_urls: proxyStatus?.base_url
                 ? {
@@ -1837,6 +1868,8 @@ export async function startServer({ host = '127.0.0.1', port = 3789, options = {
 
           send(ws, {
             type: 'started',
+            native_session: nativeSession,
+            capture: captureStatus(),
             runId: activeRunId,
             command,
             closeStdin,
@@ -1849,6 +1882,9 @@ export async function startServer({ host = '127.0.0.1', port = 3789, options = {
           broadcastSnapshot();
         } catch (error) {
           pushLocalEvent({
+            // Validation can reject a submission before a run exists. Never
+            // attribute that rejection to the previous successful conversation.
+            runId: attemptRunId,
             category: 'error',
             type: 'session.start_failed',
             summary: String(error?.message || error || 'failed to start session'),
@@ -1972,6 +2008,10 @@ export async function startServer({ host = '127.0.0.1', port = 3789, options = {
     },
     async stopProxy() {
       await proxy.stop();
-    }
+    },
+    async flushCapture() {
+      checkpointCapture();
+      return await captureStore?.flush();
+    },
   };
 }

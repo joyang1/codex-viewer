@@ -1,0 +1,148 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { inspectRequestContext } from '../public/context-inspector.js';
+import { buildContextNodes, capturedImages, readableContextText, renderContextWorkbench } from '../public/context-workbench.js';
+
+const request = (id, body) => ({ id, runId: 1, type: 'model.request', payload: { request_body: body } });
+const skill = '<skills_instructions>\n## Skills\n- inspect: Read project files. (file: /skills/inspect.md)\n- debug: Debug a failing test.\n</skills_instructions>';
+const body = {
+  instructions: '## Base rules\nKeep the user informed.',
+  input: [
+    { type: 'additional_tools', role: 'developer', tools: [{ type: 'namespace', name: 'functions', tools: [
+      { type: 'function', name: 'read_file', description: 'Read a file.', parameters: { type: 'object', properties: { path: { type: 'string', description: 'File path' } }, required: ['path'] } }
+    ] }] },
+    { role: 'developer', content: [{ type: 'input_text', text: skill }] },
+    { role: 'user', content: 'Inspect project' },
+    { type: 'function_call', name: 'read_file', call_id: 'c1', arguments: '{"path":"README.md"}' },
+    { type: 'function_call_output', call_id: 'c1', output: 'Project documentation' }
+  ]
+};
+const context = () => inspectRequestContext([request('a', body)], 'a');
+
+test('inspector keeps calls and categorized context in one navigation pane', () => {
+  const { html } = renderContextWorkbench(context());
+  const navigation = html.indexOf('class="cx-navigation"');
+  const calls = html.indexOf('class="cx-call-list"');
+  const directory = html.indexOf('class="cx-directory"');
+  const reader = html.indexOf('class="cx-context"');
+  assert.ok(navigation < calls && calls < directory && directory < reader);
+  assert.equal((html.match(/class="cx-reader"/g) || []).length, 1);
+  for (const group of ['system', 'skills', 'tools']) assert.ok(html.includes(`data-context-group="${group}"`));
+});
+
+test('lineage and audit use wire numbering, distinct from generation numbering', () => {
+  const events = [
+    request('warm', { generate: false, input: [] }),
+    { id: 'warm-output', runId: 1, type: 'model.response.completed', payload: { response: { id: 'warm-response', output: [] } } },
+    request('generate', { previous_response_id: 'warm-response', input: [{ role: 'user', content: 'Hello' }] })
+  ];
+  const inspected = inspectRequestContext(events, 'generate', { scope: 'linked' });
+  const overview = renderContextWorkbench(inspected).html;
+  assert.match(overview, /生成请求 1/);
+  assert.match(overview, /网络请求 1 \+ 输出/);
+  assert.match(overview, /网络请求 2 · 当前/);
+  const history = renderContextWorkbench(inspected, { selectedNode: 'history' }).html;
+  assert.match(history, /data-context-request="warm">网络请求 1<\/button>/);
+  assert.match(history, /data-context-request="generate">网络请求 2<\/button>/);
+});
+
+test('mobile directory can collapse without removing navigation controls', () => {
+  const { html } = renderContextWorkbench(context(), { directoryOpen: false });
+  assert.match(html, /<details class="cx-directory" >/);
+  assert.match(html, /<summary>上下文目录<\/summary>/);
+  assert.match(html, /id="contextNodeSearch"/);
+  assert.match(html, /data-context-request="a"/);
+});
+
+test('additional_tools namespaces are exposed with exact source paths, not as system prose', () => {
+  const result = context();
+  assert.equal(result.systemPrompt.length, 2);
+  assert.deepEqual(result.toolDefinitions.map((entry) => entry.name), ['functions', 'functions.read_file']);
+  assert.equal(result.toolDefinitions[1].source, 'input[0].tools[0].tools[0]');
+  assert.equal(result.toolDefinitions[1].value, body.input[0].tools[0].tools[0]);
+});
+
+test('skill catalog nodes retain exact text spans and raw input order', () => {
+  const nodes = buildContextNodes(context());
+  const entries = nodes.filter((node) => node.catalog);
+  assert.deepEqual(entries.map((node) => node.title), ['inspect', 'debug']);
+  assert.equal(entries[0].value, skill.slice(entries[0].start, entries[0].end));
+  assert.equal(entries[0].source, 'input[1].content[0].text');
+  assert.deepEqual(nodes.filter((node) => node.group === 'input').map((node) => node.value), body.input);
+});
+
+test('reader shows complete text, parameter table and tool call pairing without a modal', () => {
+  const tool = renderContextWorkbench(context(), { selectedNode: 'definition:1' }).html;
+  assert.match(tool, /<table class="cx-schema">/);
+  assert.match(tool, /必填/);
+  assert.match(tool, /File path/);
+  const result = renderContextWorkbench(context(), { selectedNode: 'input:4' }).html;
+  assert.match(result, /Project documentation/);
+  assert.match(result, /call_id: c1/);
+  assert.match(result, /data-context-node="input:3"/);
+  const long = 'Long prompt. '.repeat(1000);
+  const full = inspectRequestContext([request('long', { instructions: long })], 'long');
+  assert.ok(renderContextWorkbench(full, { selectedNode: 'system:0' }).html.includes(long));
+});
+
+test('untrusted prompt and tool metadata are escaped in text and attributes', () => {
+  const hostile = '<img src=x onerror=alert(1)>';
+  const result = inspectRequestContext([request('" onclick="bad', { instructions: hostile, tools: [{ name: hostile, description: hostile }] })], '" onclick="bad');
+  for (const selectedNode of ['overview', 'system:0', 'definition:0']) {
+    const html = renderContextWorkbench(result, { selectedNode, query: '" onfocus="bad' }).html;
+    assert.ok(!html.includes('<img'));
+    assert.ok(!html.includes(' onclick="bad'));
+    assert.ok(!html.includes(' onfocus="bad'));
+  }
+});
+
+test('changes preserve before/after values and are not mislabeled as added input', () => {
+  const result = inspectRequestContext([request('a', { input: ['old'] }), request('b', { input: ['replacement'] })], 'b');
+  const html = renderContextWorkbench(result, { selectedNode: 'change:0' }).html;
+  assert.match(html, /上一请求/);
+  assert.match(html, /replacement/);
+  assert.match(html, /old/);
+  assert.equal(buildContextNodes(result).find((node) => node.id === 'input:0').unchanged, false);
+});
+
+test('empty requests, missing selections and multimodal input remain inspectable', () => {
+  const empty = inspectRequestContext([request('a', { input: [] })], 'a');
+  assert.equal(renderContextWorkbench(empty, { selectedNode: 'missing' }).selected.id, 'overview');
+  assert.match(renderContextWorkbench(empty).html, /没有内联输入/);
+  assert.match(readableContextText({ type: 'input_image', image_url: 'data:image/png;base64,secret' }), /原始字段/);
+  assert.ok(!readableContextText({ type: 'reasoning', encrypted_content: 'secret' }).includes('secret'));
+});
+
+test('developer content blocks keep their individual sources and full parent message', () => {
+  const value = { role: 'developer', content: [{ type: 'input_text', text: skill }, { type: 'input_text', text: '<permissions instructions>Read only</permissions>' }] };
+  const inspected = inspectRequestContext([request('a', { input: [value] })], 'a');
+  const nodes = buildContextNodes(inspected);
+  assert.equal(nodes.find((node) => node.id === 'system:0').value, value);
+  assert.equal(nodes.find((node) => node.id === 'system:0:1').source, 'input[0].content[1]');
+  assert.match(renderContextWorkbench(inspected, { selectedNode: 'system:0:1' }).html, /Read only/);
+});
+
+test('custom tool calls and outputs have a dedicated input history view', () => {
+  const input = [{ type: 'custom_tool_call', name: 'exec', call_id: 'a', input: 'ls' }, { type: 'custom_tool_call_output', call_id: 'a', output: 'README.md' }];
+  const inspected = inspectRequestContext([request('a', { input })], 'a');
+  assert.equal(inspected.toolIO.length, 2);
+  assert.equal(buildContextNodes(inspected).filter((node) => node.group === 'io').length, 2);
+  assert.match(renderContextWorkbench(inspected, { selectedNode: 'io:1' }).html, /README.md/);
+});
+
+test('PDF page images keep their original source and only inline safe raster data', () => {
+  const image = 'data:image/png;base64,aGVsbG8=';
+  const value = { type: 'custom_tool_call_output', call_id: 'pdf', output: [
+    { type: 'input_text', text: 'Rendered page' }, { type: 'input_image', image_url: image },
+    { type: 'input_image', image_url: 'https://example.com/private.png' },
+    { type: 'input_image', image_url: 'data:image/svg+xml;base64,aGVsbG8=' },
+  ] };
+  assert.deepEqual(capturedImages(value, 'input[0]').map((entry) => entry.url), [image, null, null]);
+  const c = inspectRequestContext([request('pdf', { previous_response_id: 'missing', input: [value] })], 'pdf', { scope: 'linked' });
+  const html = renderContextWorkbench(c, { selectedNode: 'input:0' }).html;
+  assert.match(html, /input\[0\]\.output\[1\]/);
+  assert.match(html, /<img src="data:image\/png;base64,aGVsbG8="/);
+  assert.ok(!html.includes('<img src="https:'));
+  assert.match(html, /data-incomplete="true"/);
+  assert.equal(c.input[0], value);
+});
