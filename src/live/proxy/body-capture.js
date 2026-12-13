@@ -3,6 +3,7 @@
  */
 
 import { Buffer } from 'node:buffer';
+import zlib from 'node:zlib';
 import { isTextContentType, safeJsonParse, truncateText, toSafeText, maybeJsonText } from './utils.js';
 import { extractMessageBody, extractUsage } from './message-extractor.js';
 
@@ -18,6 +19,14 @@ export function serializeCapturedBody(chunks, totalBytes, headers, maxBodyBytes)
   const contentType = headers['content-type'] || '';
   const bodyBuffer = chunks.length > 0 ? Buffer.concat(chunks) : Buffer.alloc(0);
   const truncated = totalBytes > maxBodyBytes;
+  const contentEncoding = String(headers['content-encoding'] || '').trim().toLowerCase();
+
+  if (contentEncoding && contentEncoding !== 'identity') {
+    return {
+      body_text: null, body_base64: bodyBuffer.toString('base64'), body_encoding: 'base64',
+      body_bytes: totalBytes, body_truncated: truncated, content_encoding: contentEncoding
+    };
+  }
 
   if (isTextContentType(contentType)) {
     return {
@@ -67,6 +76,24 @@ export function captureChunk(chunks, state, chunk, maxBodyBytes) {
  * @returns {Object}
  */
 export function enrichSerializedBody(serializedBody, headers, { maxJsonBytes = 256 * 1024 } = {}) {
+  const encodings = String(headers?.['content-encoding'] || '').toLowerCase().split(',').map(value => value.trim()).filter(value => value && value !== 'identity');
+  if (encodings.length && serializedBody?.body_base64 != null && !serializedBody.body_truncated) {
+    try {
+      if (encodings.length > 4) throw new Error('Too many Content-Encoding layers');
+      let decoded = Buffer.from(serializedBody.body_base64, 'base64');
+      const decoders = { gzip: zlib.gunzipSync, br: zlib.brotliDecompressSync, deflate: zlib.inflateSync, zstd: zlib.zstdDecompressSync };
+      for (const encoding of encodings.reverse()) {
+        if (!Object.hasOwn(decoders, encoding) || typeof decoders[encoding] !== 'function') throw new Error(`Unsupported Content-Encoding ${encoding} in this Node.js runtime`);
+        decoded = decoders[encoding](decoded, { maxOutputLength: Math.max(1, maxJsonBytes) });
+      }
+      // Keep exact compressed wire bytes separately; decoding is observation only.
+      return enrichSerializedBody({ ...serializedBody, body_text: decoded.toString('utf8'), body_encoding: 'decoded-utf8',
+        body_decoded: true, decoded_body_bytes: decoded.length }, { ...headers, 'content-encoding': '' }, { maxJsonBytes });
+    } catch (error) {
+      return { ...serializedBody, body_json: null, body_json_truncated: error.code === 'ERR_BUFFER_TOO_LARGE',
+        body_decode_error: error.message, body_preview: null, message_body: null, usage: null };
+    }
+  }
   const bodyText = serializedBody?.body_text;
   const contentType = headers?.['content-type'] || '';
 

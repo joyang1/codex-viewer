@@ -93,6 +93,7 @@ export function getSystemProxySettings() {
  */
 export function resolveProxyUrl(targetUrl) {
   const target = new URL(String(targetUrl || ''));
+  if (['127.0.0.1', 'localhost', '[::1]'].includes(target.hostname)) return null;
   const secure = target.protocol === 'https:' || target.protocol === 'wss:';
   const envProxy =
     process.env.HTTPS_PROXY ||

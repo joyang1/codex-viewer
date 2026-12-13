@@ -1,261 +1,145 @@
-# codex-viewer
+<h1 align="center">codex-viewer</h1>
 
-`codex-viewer` 是一个面向 Codex CLI 的 Web 可视化工具。它一边在浏览器里代理执行 `codex`，一边实时捕获和展示请求、响应、上下文、多轮工具调用、token 消耗与终端输出。
+<p align="center">
+  <strong>English</strong> | <a href="./docs/README.zh-CN.md">简体中文</a>
+</p>
 
-适合这几类场景：
+<p align="center">
+  <strong>See what Codex sends to the model and how tool results shape the next request.</strong>
+</p>
 
-- 想在浏览器里使用接近终端的 Codex 输入体验
-- 想看清 Codex 到模型层的真实 request / response 结构
-- 想排查多轮 tool call、continuation request、token usage 的执行链路
-- 想把 Codex CLI 包装成一个可直接分发给团队使用的 npm 工具
+<p align="center">
+  <a href="https://www.npmjs.com/package/@tommyyang94/codex-viewer"><img alt="npm" src="https://img.shields.io/npm/v/@tommyyang94/codex-viewer?style=flat-square&amp;color=ff6b21"></a>
+  <a href="./LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-52ad00?style=flat-square"></a>
+  <a href="https://github.com/joyang1/codex-viewer"><img alt="GitHub: joyang1/codex-viewer" src="https://img.shields.io/badge/GitHub-joyang1%2Fcodex--viewer-181818?style=flat-square&amp;logo=github&amp;logoColor=white"></a>
+</p>
 
-## 功能概览
-
-- 浏览器中直接发起 Codex 任务，支持多轮上下文持久化
-- 直连代理拦截 Codex 与模型上游之间的 HTTP / SSE / WebSocket 数据
-- 实时查看 request、response、protocol chain、timeline、terminal
-- 单独查看工具调用与工具响应，并追踪 continuation request
-- JSON 可视化查看，支持树形折叠、格式化代码视图、复制与下载
-- 支持图片与文件附件
-- 自动处理非 ASCII 工作目录，必要时镜像到 `/tmp`
-
-## 界面预览
-
-### 1. Codex 输入工作区
-
-![Codex input workspace](./docs/screenshots/codex-input.svg)
-
-### 2. 请求可视化面板
-
-![Request visualization](./docs/screenshots/request-visualization.svg)
-
-### 3. JSON 结构查看
-
-![JSON viewer](./docs/screenshots/json-viewer.svg)
-
-## 安装
-
-### 全局安装
-
-```bash
-npm install -g @tommyyang94/codex-viewer
-```
-
-安装完成后可直接运行：
-
-```bash
-codex-viewer --port 3789
-```
-
-### 免安装快速运行
+**codex-viewer** is a local proxy and context inspector for Codex CLI. Follow a turn from the system prompt to tool calls and results, then compare the original HTTP or WebSocket request with the context linked from earlier responses. Codex still manages the conversation, runs tools and compacts history.
 
 ```bash
 npx @tommyyang94/codex-viewer --port 3789
 ```
 
-## 前置条件
+Open [127.0.0.1:3789](http://127.0.0.1:3789). Already using Codex in a terminal? Open **Local proxy** and copy the connection command.
 
-在启动 `codex-viewer` 之前，请确认：
+![Request trace with separate System Prompt, Skills, Tools and ordered input views](./docs/screenshots/context-en.png)
 
-- 已安装 Node.js `18+`
-- 已安装可执行的 `codex` CLI
-- `codex` 已完成登录或具备可用的 API / CLI 认证环境
+*One turn, two generation requests and one connection prewarm. All screenshots use synthetic data.*
 
-如果你的 `codex` 不在系统 PATH 中，可以通过 `--codex-bin` 指定路径。
+## Quick start
 
-## 启动方式
-
-最常用的启动命令：
-
-```bash
-codex-viewer --port 3789
-```
-
-然后打开：
-
-```text
-http://127.0.0.1:3789
-```
-
-你之前本地用的这条命令依然可用：
-
-```bash
-node bin/codex-viewer.js --port 3789
-```
-
-## 常用参数
-
-```bash
-codex-viewer \
-  --port 3789 \
-  --host 127.0.0.1 \
-  --cd /path/to/workspace \
-  --codex-bin codex \
-  --proxy-port 0
-```
-
-主要参数说明：
-
-- `--port`：Web 服务端口，默认 `3789`
-- `--host`：监听地址，默认 `127.0.0.1`
-- `--cd`：默认工作目录
-- `--codex-bin`：Codex CLI 路径，默认 `codex`
-- `--proxy-port`：本地直连代理端口，默认 `0`，表示自动分配空闲端口
-- `--max-events`：前端保留的结构化事件数量
-- `--proxy-max-body`：单个 HTTP 请求/响应允许捕获的最大 body 大小
-- `--proxy-max-ws`：单个 WebSocket frame 允许捕获的最大大小
-- `--proxy-max-json`：允许解析的最大 JSON 体大小
-
-## 使用流程
-
-1. 启动 `codex-viewer`
-2. 在浏览器中进入输入页
-3. 选择工作目录、模型，必要时添加图片或文件
-4. 在输入框中直接输入任务并发送
-5. 在 `request visualization` 中查看：
-   - 原始 request
-   - 最终 response
-   - tool call / tool response
-   - continuation request
-   - protocol chain
-   - terminal 输出
-
-## 这个工具拦截了什么
-
-`codex-viewer` 会在本地启动一层直连代理，把 Codex 的模型请求先导到本地，再转发到上游接口。这样可以捕获：
-
-- session request
-- model request
-- model response
-- tool call
-- tool response
-- continuation request
-- usage / token 统计
-- 错误事件
-- 终端输出流
-
-对于 JSON 请求体，会额外提取核心结构，包括：
-
-- `messages`
-- `input`
-- `instructions`
-- `tool` 上下文
-- `usage`
-
-## 工作区镜像
-
-在某些环境下，Codex CLI 无法直接从包含中文或其他非 ASCII 字符的路径运行。  
-`codex-viewer` 会检测这类情况，并支持自动镜像到 `/tmp/codex-viewer-mirrors/...` 后再运行。
-
-## 本地开发
-
-```bash
-npm install
-npm test
-node bin/codex-viewer.js --port 3789
-```
-
-如果你只想检查最终发布包内容：
-
-```bash
-npm run pack:check
-```
-
-## 协作与 PR 流程
-
-仓库已经补了一套可直接执行的协作流程：
-
-- PR 流程说明：[`CONTRIBUTING.md`](./CONTRIBUTING.md)
-- PR 模板：[`./.github/pull_request_template.md`](./.github/pull_request_template.md)
-
-推荐流程：
-
-1. 从 `main` 拉最新代码
-2. 新建功能分支，例如 `codex/feature-name`
-3. 开发完成后先执行：
-   - `npm test`
-   - `npm run pack:check`
-4. 推送分支并创建 Draft PR
-5. CR 通过后再合并到 `main`
-
-## 发布到 npm
-
-项目已经准备成可直接发布的 npm CLI 包。推荐使用 GitHub Actions + npm Trusted Publishing 来发布，而不是在本地执行 `npm publish`。
-
-### 推荐发布方式：GitHub Actions
-
-仓库已包含工作流：
-
-- [`publish.yml`](./.github/workflows/publish.yml)
-
-工作流会在以下场景触发：
-
-- 推送到 `main`
-- 手动触发 `workflow_dispatch`
-- 推送 `v*` tag，例如 `v0.4.0`
-
-发布前需要先在 npm 包设置里配置 Trusted Publisher：
-
-1. 打开 npm 上的包设置页面
-2. 打开包 `@tommyyang94/codex-viewer`
-3. 进入 `Trusted Publisher`
-4. 选择 `GitHub Actions`
-5. 填入：
-   - GitHub user/org: `joyang1`
-   - repository: `codex-viewer`
-   - workflow filename: `publish.yml`
-
-配置完成后，推荐的发布方式是：
-
-```bash
-git checkout main
-git pull
-npm version patch
-git push origin main --follow-tags
-```
-
-合并或推送到 `main` 后，工作流会自动执行：
-
-- `npm ci`
-- `npm test --silent`
-- `npm pack --dry-run`
-- 检查当前版本是否已发布
-- 若该版本尚未发布，则自动执行 `npm publish --access public`
-
-这意味着：
-
-- 只要 `main` 上的 `package.json` 版本号是一个新版本，Actions 就会自动发布
-- 如果你只是提交普通代码、但版本号没变，工作流会自动跳过发布，不会重复报错
-
-### 本地发布方式
-
-如果你临时仍要从本地发布，建议按下面顺序执行：
-
-```bash
-npm login
-npm whoami
-npm run pack:check
-npm publish --access public --otp=<6-digit-code>
-```
-
-当前仓库默认使用作用域包名：
-
-```bash
-@tommyyang94/codex-viewer
-```
-
-对应安装命令会变成：
+Use Node.js 20 or newer (the release workflow uses Node.js 24) and an authenticated Codex CLI. Check that `codex --version` works in your terminal. For a global install instead of `npx`:
 
 ```bash
 npm install -g @tommyyang94/codex-viewer
+codex-viewer --port 3789
 ```
 
-## 建议在发布前再补一项
+Choose how you want to run Codex:
 
-如果你希望 npm 包页面中的 README 截图也稳定显示，建议在 `package.json` 里补上实际 GitHub 仓库地址：
+| Entry point | First steps | Where to look |
+| --- | --- | --- |
+| **Web workspace** | Select a local project. Keep the local model default. Ask “Which file starts the proxy?” and send with Cmd/Ctrl + Enter. | Open **Request trace → Current conversation**. |
+| **Native terminal** | Open **Local proxy → Copy connection command**. Run it in a new terminal in your project, then use Codex normally. | Open **Request trace → All captures** to see independently connected sessions. |
 
-- `repository`
-- `homepage`
-- `bugs`
+The terminal command overrides `openai_base_url` and `chatgpt_base_url` for that process only. It does not change global settings or attach to an already running desktop session. Custom providers may use a different endpoint. Check **Raw events** to confirm traffic reaches the proxy.
 
-这样 npm 页面能更稳定地解析 README 中的图片与跳转链接。
+> **Before sharing a trace:** Requests can contain source code, prompts, files, images, tool output and metadata. Keep the viewer on loopback, inspect exports before sharing and keep `.codex-viewer/` out of version control. Use `--no-persist-capture` to disable proxy checkpoints.
+
+## Read a trace
+
+### Why does a request with two new items show seven inputs?
+
+In the example above, the first generation request contains two developer messages and a user question. The model responds with two tool calls. Codex runs both tools and sends their results with `previous_response_id`.
+
+| View | What you see in generation request 2 |
+| --- | --- |
+| **Wire request** | The captured request body. Its `input` contains only the two new tool results. |
+| **Session context** | Three earlier inputs + two previous tool calls + two new results = **seven ordered items**. The current answer is not part of its own input. |
+| **Session request history** | The captured requests through this point, including the prewarm, retries if any and previous baselines. |
+
+Each numbered block opens one input item, not a percentage of the token budget. **System Prompt** shows top-level `instructions` and system/developer messages. **Skills** points back to tagged sections or Markdown headings in the source, not evidence of execution. **Tools** shows schemas, namespaces and `additional_tools`. Top-level declarations from older requests are not assumed to be active.
+
+Select an earlier request to pin it, **Changes** to compare adjacent requests or **Latest context** to follow new calls again. A `generate: false` prewarm does not count as a generation attempt. A generation attempt is not necessarily a successful answer or a whole user turn.
+
+### Follow a tool call
+
+**Tool execution trace** pairs each model call with its returned result by `call_id`. Jump to either request to see when the model first received the result. Native thread, turn and item events are shown separately from network evidence.
+
+![Two tool calls with arguments, matching results and links to the source requests](./docs/screenshots/tools-en.png)
+
+### Inspect and export JSON
+
+Use **Context JSON** to expand individual fields or switch to formatted source. Searching and folding the tree do not trim what you copy or download.
+
+| Export | Contents |
+| --- | --- |
+| **Session context** (`codex-viewer.context.v2`) | The selected model input, current parameters, provenance and capture warnings. A linked snapshot is not a replayable wire payload. |
+| **Wire request** | The captured JSON body for that request, without expanding history. |
+| **Request and response audit** (`codex-viewer.context.v1`) | Captured requests and responses through the selection, including earlier declarations. |
+| **Raw events** | Retained events in the selected conversation or all captures. Export the full scope or the current filter. Proxy totals remain global. |
+
+<details>
+<summary>View the expandable JSON inspector</summary>
+
+![Context JSON tree with copy, download and expansion controls](./docs/screenshots/json-en.png)
+
+</details>
+
+## Work in the browser
+
+![Workspace with project picker, example prompts, attachments, model selection and context meter](./docs/screenshots/workspace-en.png)
+
+- **Sessions.** The first message runs `codex exec --json`. Later turns use `codex exec resume` with the ID from `thread.started` and only the new input. Starting a chat clears its trace view, not previous captures. Reopening a saved chat restores its trace. Legacy chats without a native ID are read-only; export them or start a new chat without replaying their text.
+- **Models.** The picker reads the local cache under `CODEX_HOME`. A listed model is not a guarantee of account access. Reload to discard a temporary override. Use `--codex-bin` to select the same CLI build as your desktop client.
+- **Attachments.** Images use native `--image`. Files, including PDFs, are saved locally and referenced by path in the current prompt. “Saved” does not mean “read”: check the actual tool result. A batch supports up to 20 files and 20 MB total. Reattach missing temporary files before retrying.
+- **Controls.** Starter prompts fill an editable draft. Stop a running task before sending another. Restoring failed input does not resubmit it. Use the header to switch between English and Chinese or follow the system theme. Captured text is never translated.
+
+### Context window
+
+Open the meter next to **Send**. Window usage comes from native `last_token_usage` and `model_context_window` when available. Otherwise the viewer labels estimates from the latest response and local model cache. This is not cumulative usage and excludes unsent drafts.
+
+<img src="./docs/screenshots/usage-en.png" width="390" alt="Context window with token usage and a separate character breakdown">
+
+The colored breakdown measures **input characters, not tokens**. Skills are subtracted from their source text to avoid counting them twice. Recognizable MCP definitions count as MCP; calls and results count as conversation. Images, audio and encrypted content are not converted into token guesses.
+
+## Capture boundaries
+
+- **Continuation and compaction.** The viewer follows captured response IDs. A full resend or a new post-compaction baseline replaces the earlier input. Pre-compaction traffic stays in history, not in the new input. Run `/compact` in native Codex.
+- **Missing evidence.** Uncaptured requests, hidden server state and encrypted reasoning cannot be reconstructed. Missing references and truncated captures are flagged. A resolved chain does not guarantee every original frame is still available.
+- **Transport.** The proxy forwards HTTP, SSE and WebSocket payloads without flattening messages or converting WebSocket traffic to SSE. It decodes compressed HTTP bodies only on the observation copy. Zstd requires runtime support. `session.request` describes a viewer task; `source_event_id` links a derived `model.request` to its raw event.
+- **Retention.** The default checkpoint is `.codex-viewer/capture-<port>.json` under the startup project. Restarting restores observations, not running tasks. Stream deltas and auxiliary events may be dropped before context evidence, so long sessions can exceed the soft event budget. Checkpoints grow until removed. A crash can lose recent changes.
+
+## CLI options
+
+```bash
+codex-viewer --cd /path/to/project --port 3789 --proxy-port 0
+```
+
+| Option | Default | Purpose |
+| --- | --- | --- |
+| `--host`, `--port` | `127.0.0.1`, `3789` | Web interface address |
+| `--cd` | Current directory | Initial project |
+| `--codex-bin` | Executable `CODEX_APP_RUNTIME_CLI_PATH`, then `codex` on `PATH` | Codex executable |
+| `--proxy-port` | `0` | Pick a free local proxy port |
+| `--max-events` | `3000` | Soft event budget |
+| `--proxy-max-body`, `--proxy-max-ws`, `--proxy-max-json` | `4194304` each | Capture and parse limits in bytes, not forwarding limits |
+| `--capture-file` | Project checkpoint | Custom checkpoint path |
+| `--no-persist-capture` | Off | Skip checkpoint reads and writes |
+
+If a capture was truncated, raise the appropriate limit and rerun the task. Larger limits use more memory. If a project path is incompatible with your CLI, creating a compatibility mirror is optional. Verify the actual working directory before editing files in a mirror.
+
+## Development
+
+To run this checkout rather than the version on npm:
+
+```bash
+npm ci
+npm start -- --port 3789
+```
+
+Run `npm test` and `npm run pack:check` before submitting changes. See the [Codex protocol notes](./docs/upstream-compatibility.md), [verification guide](./docs/context-verification.md), [contribution and release guide](./CONTRIBUTING.md) and [publish workflow](./.github/workflows/publish.yml).
+
+## License
+
+[MIT](./LICENSE). This is an independent project, not an official OpenAI application. The [Codex icons](./public/assets/NOTICE.md) are OpenAI brand assets and are not covered by the MIT license.

@@ -5,9 +5,9 @@
 export const DEFAULT_UPSTREAM_TIMEOUT_MS = 15000;
 export const MAX_WS_CLOSE_REASON_BYTES = 123;
 export const MAX_PENDING_WS_FRAMES = 64;
-export const DEFAULT_MAX_BODY_BYTES = 512 * 1024;
-export const DEFAULT_MAX_WS_BYTES = 128 * 1024;
-export const DEFAULT_MAX_JSON_BYTES = 256 * 1024;
+export const DEFAULT_MAX_BODY_BYTES = 4 * 1024 * 1024;
+export const DEFAULT_MAX_WS_BYTES = 4 * 1024 * 1024;
+export const DEFAULT_MAX_JSON_BYTES = 4 * 1024 * 1024;
 export const DEFAULT_MAX_EVENTS_PER_RUN = 5000;
 
 export const DEFAULT_OPENAI_ORIGIN = 'https://api.openai.com';

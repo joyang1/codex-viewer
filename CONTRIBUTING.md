@@ -113,7 +113,7 @@ PR 标题建议：
 
 1. 确保默认分支已经包含：
    - `.github/workflows/publish.yml`
-2. 在 npm 包 `@tommy94/codex-viewer` 的设置中配置 Trusted Publisher：
+2. 在 npm 包 `@tommyyang94/codex-viewer` 的设置中配置 Trusted Publisher：
    - GitHub user/org: `joyang1`
    - repository: `codex-viewer`
    - workflow filename: `publish.yml`
