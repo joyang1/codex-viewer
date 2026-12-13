@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { contextWindowState, formatTokenCount } from '../public/context-window.js';
 import { createNativeContextReader, extractContextMetadata } from '../src/live/native-context.js';
+import { normalizeLocalModels } from '../src/live/local-models.js';
 
 const thread = '01234567-89ab-cdef-0123-456789abcdef';
 const token = (used = 20436) => ({ type: 'event_msg', timestamp: '2026-12-12T12:00:00Z', payload: { type: 'token_count', info: { model_context_window: 475000, total_token_usage: { total_tokens: 97205 }, last_token_usage: { total_tokens: used, input_tokens: used - 15, output_tokens: 15, cached_input_tokens: 10000 } } } });
@@ -33,6 +34,26 @@ test('rollout reader validates thread identity, skips symlinks and partial write
   await fs.rename(file, path.join(root, 'other.jsonl'));
   await fs.symlink(path.join(root, 'other.jsonl'), file);
   assert.equal(await createNativeContextReader(root)(thread), null);
+});
+
+test('window estimates use each model’s effective percentage, not the catalog maximum', () => {
+  const models = normalizeLocalModels({ models: [
+    { slug: 'a', visibility: 'list', context_window: 272000, max_context_window: 872000, effective_context_window_percent: 95 },
+    { slug: 'b', visibility: 'list', context_window: 500000, effective_context_window_percent: 95 },
+    { slug: 'c', visibility: 'list', context_window: 4097, effective_context_window_percent: 80 },
+    { slug: 'd', visibility: 'list', context_window: 500000, effective_context_window_percent: 101 }
+  ] });
+  const windowFor = model => contextWindowState([], { models, model });
+  assert.equal(models[0].context_window, 272000);
+  assert.equal(windowFor('a').limit, 258400);
+  assert.equal(windowFor('b').limit, 475000);
+  assert.equal(windowFor('c').limit, 3277);
+  assert.equal(windowFor('d').limit, 500000);
+  assert.equal(windowFor('missing').limit, null);
+  const native = { type: 'native.context', payload: { thread_id: thread, model: 'a', used_tokens: 200, context_window: 475000 } };
+  const actual = contextWindowState([native], { threadId: thread, model: 'a', models });
+  assert.equal(actual.limit, 475000);
+  assert.equal(actual.nominal, undefined);
 });
 
 test('window indicator prefers native snapshots and ignores cumulative turn totals', () => {

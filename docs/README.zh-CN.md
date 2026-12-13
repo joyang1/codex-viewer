@@ -111,7 +111,10 @@ npm install -g --prefix "$HOME/.local" @tommyyang94/codex-viewer@latest
 
 ### 上下文窗口
 
-点开发送按钮旁的**上下文**。窗口用量优先使用原生 `last_token_usage` 和 `model_context_window`。缺失时，界面会标明基于最近一次响应和本地模型缓存的估算。它不是累计 token 消耗，也不包含尚未发送的草稿。
+点开发送按钮旁的**上下文**。这里看的是当前 Codex 会话的可用窗口，不是模型的 API 最大容量，也不是累计 token 消耗。未发送的草稿不计入用量。
+
+- **Codex 原生报告**：直接使用会话的 `last_token_usage` 和 `model_context_window`，优先于本地估算，不重复扣除预留空间。
+- **本地估算**：用量取最近一次响应，尚无响应时显示 `?`。如果本地模型缓存给出了[可用比例](https://github.com/openai/codex/blob/main/codex-rs/protocol/src/openai_models.rs)，则按比例计算窗口。下图以 GPT-6.2-Sol 为例，500k × 95% = 475k。实际值可能因[会话配置](https://developers.openai.com/codex/config-reference/)而异。
 
 <img src="./screenshots/usage-zh-CN.png" width="390" alt="上下文窗口：分别显示 token 占用和输入字符构成">
 
