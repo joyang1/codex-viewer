@@ -9,7 +9,15 @@ export function normalizeLocalModels(cache) {
       const value = model.slug.trim();
       if (seen.has(value)) return [];
       seen.add(value);
-      return [{ value, label: String(model.display_name || value), ...(Number.isFinite(model.context_window) && model.context_window > 0 ? { context_window: model.context_window } : {}) }];
+      const entry = { value, label: String(model.display_name || value) };
+      if (Number.isSafeInteger(model.context_window) && model.context_window > 0) {
+        entry.context_window = model.context_window;
+        const percent = model.effective_context_window_percent;
+        if (Number.isInteger(percent) && percent > 0 && percent <= 100) {
+          entry.effective_context_window_percent = percent;
+        }
+      }
+      return [entry];
     });
 }
 

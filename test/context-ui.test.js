@@ -45,7 +45,7 @@ test('context browser: streaming contrast, native request navigation and live fo
           : path === '/api/proxy/connection' ? { command: 'fixture-proxy-command' }
           : { status: { state: 'idle', cwd }, events: [], available: true, models: [
             { value: 'fixture-model', label: 'Fixture', context_window: 300000 },
-            { value: 'other-model', label: 'Other model', context_window: 475000 }
+            { value: 'other-model', label: 'Other model', context_window: 500000, effective_context_window_percent: 95 }
           ], defaults: { model: 'fixture-model' } };
       return route.fulfill({ contentType: 'application/json', body: JSON.stringify(body) });
     }
@@ -197,6 +197,7 @@ test('context browser: streaming contrast, native request navigation and live fo
       await menu.locator('[data-model-option="other-model"]').click();
       assert.equal(await page.locator('#model').inputValue(), 'other-model');
       assert.equal(await page.locator('#contextWindowValue').textContent(), '? / 475k');
+      assert.match(await page.locator('#contextWindowBasis').textContent(), /500k × 95%/);
       assert.equal(await picker.evaluate(el => el === document.activeElement), true);
       await usage.click();
       await picker.click();

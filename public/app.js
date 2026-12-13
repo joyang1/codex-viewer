@@ -1249,12 +1249,14 @@ let serverNativeSession = null;
 let contextPollPending = false;
 function renderContextWindow() {
   const conversation = state.conversation;
-  contextWindow.update(contextWindowState(state.events, {
+  const windowData = contextWindowState(state.events, {
     threadId: nativeThreadId(conversation),
     runId: conversation.pendingTurn?.run_id || conversation.turns.at(-1)?.run_id,
     model: conversation.pendingTurn?.model || conversation.turns.at(-1)?.model || els.model.value || state.systemDefaults?.model,
     models: modelOptions
-  }), { events: state.events, threadId: nativeThreadId(conversation), runId: conversation.pendingTurn?.run_id || conversation.turns.at(-1)?.run_id });
+  });
+  if (windowData.model) windowData.modelLabel = modelDisplayName(windowData.model);
+  contextWindow.update(windowData, { events: state.events, threadId: nativeThreadId(conversation), runId: conversation.pendingTurn?.run_id || conversation.turns.at(-1)?.run_id });
   refreshUi(document.querySelector('#contextWindow'));
 }
 async function refreshNativeContext() {

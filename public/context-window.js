@@ -3,6 +3,15 @@ import { t } from './i18n.js';
 
 const valid = (value) => Number.isFinite(value) && value >= 0;
 
+// Only the model catalog has a nominal window. Native token_count is already effective.
+function cachedWindow(local) {
+  const size = local?.context_window;
+  if (!Number.isSafeInteger(size) || size <= 0) return { limit: null };
+  const percent = local.effective_context_window_percent;
+  if (!Number.isInteger(percent) || percent <= 0 || percent >= 100) return { limit: size };
+  return { limit: Math.floor(size * percent / 100), nominal: size, percent };
+}
+
 export function contextWindowState(events, { threadId, runId, model, models = [] } = {}) {
   const native = events.findLast((event) => event.type === 'native.context' && threadId && event.payload?.thread_id === threadId && valid(event.payload?.used_tokens));
   if (native) {
@@ -31,7 +40,7 @@ export function contextWindowState(events, { threadId, runId, model, models = []
   const last = candidates.at(-1);
   const actualModel = last?.model || model;
   const local = models.find((item) => item.value === actualModel);
-  return { used: last?.used ?? null, limit: local?.context_window || null, source: last ? 'response' : 'unknown', model: actualModel, sourceEventId: last?.event.id || null, timestamp: last?.event.timestamp || null };
+  return { used: last?.used ?? null, ...cachedWindow(local), source: last ? 'response' : 'unknown', model: actualModel, sourceEventId: last?.event.id || null, timestamp: last?.event.timestamp || null };
 }
 
 export function formatTokenCount(value) {
@@ -50,11 +59,12 @@ export function mountContextWindow(container) {
       <header><strong id="contextUsageHeading" class="context-window-heading" data-i18n="contextWindow.heading"></strong><button type="button" class="context-window-close" data-i18n-aria-label="contextUsage.close">×</button></header>
       <div class="context-usage-total"><b id="contextWindowPercent">?</b><span id="contextWindowDetail"></span></div>
       <progress id="contextWindowProgress" max="100" data-i18n-aria-label="contextWindow.progress"></progress>
+      <div class="context-window-basis" id="contextWindowBasis"></div>
       <div class="context-usage-caption"><span data-i18n="contextUsage.composition"></span><span id="contextUsagePartial"></span></div>
       <div class="context-usage-stack" aria-hidden="true">${CONTEXT_CATEGORIES.map(key => `<span data-category="${key}"></span>`).join('')}</div>
       <ul class="context-usage-legend">${CONTEXT_CATEGORIES.map(key => `<li data-category="${key}"><span class="context-usage-dot" aria-hidden="true"></span><span data-i18n="contextUsage.${key}"></span><span class="context-usage-chars"></span><b class="context-usage-share">?</b></li>`).join('')}</ul>
       <p id="contextUsageEmpty" data-i18n="contextUsage.empty"></p>
-      <details class="context-usage-method"><summary data-i18n="contextUsage.method"></summary><p data-i18n="contextUsage.explanation"></p><p id="contextUsageExcluded"></p><p id="contextWindowSource"></p><small id="contextUsageRequest"></small><br><small id="contextWindowModel"></small></details>
+      <details class="context-usage-method"><summary data-i18n="contextUsage.method"></summary><p data-i18n="contextUsage.explanation"></p><p id="contextUsageExcluded"></p><p id="contextWindowSource"></p><small id="contextUsageRequest"></small></details>
     </section>`;
   container.insertBefore(root, container.querySelector('.send-button'));
   let latest = { source: 'unknown' };
@@ -90,7 +100,11 @@ export function mountContextWindow(container) {
     progress.hidden = !known; progress.value = percent;
     root.querySelector('.context-window-ring').style.setProperty('--context-used', `${percent}%`);
     root.querySelector('#contextWindowSource').textContent = t(`contextWindow.${data.source || 'unknown'}`);
-    root.querySelector('#contextWindowModel').textContent = data.model || '';
+    const basis = data.source === 'native' ? t('contextWindow.reported')
+      : data.limit ? t('contextWindow.estimated') : t('contextWindow.unavailable');
+    const calculation = data.nominal ? `${formatTokenCount(data.nominal)} × ${data.percent}%` : '';
+    const label = data.modelLabel || data.model;
+    root.querySelector('#contextWindowBasis').textContent = [label, basis, calculation].filter(Boolean).join(' · ');
     root.title = data.timestamp ? `Usage: ${data.timestamp}` : '';
     renderComposition();
   }
