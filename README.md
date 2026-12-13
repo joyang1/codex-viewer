@@ -35,6 +35,20 @@ npm install -g @tommyyang94/codex-viewer
 codex-viewer --port 3789
 ```
 
+<details>
+<summary>macOS / Linux: npm reports EACCES under /usr/local</summary>
+
+Install or update just this package under your home directory. This leaves the system installation and npm's default prefix unchanged.
+
+```bash
+npm install -g --prefix "$HOME/.local" @tommyyang94/codex-viewer@latest
+"$HOME/.local/bin/codex-viewer" --version
+```
+
+If `command -v codex-viewer` still points to the old installation, start the new one with `"$HOME/.local/bin/codex-viewer"`.
+
+</details>
+
 Choose how you want to run Codex:
 
 | Entry point | First steps | Where to look |

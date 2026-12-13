@@ -35,6 +35,20 @@ npm install -g @tommyyang94/codex-viewer
 codex-viewer --port 3789
 ```
 
+<details>
+<summary>macOS / Linux：npm 在 /usr/local 下报 EACCES 权限错误</summary>
+
+把这个包安装或更新到自己的用户目录，不改动系统中的旧版，也不更改 npm 的默认安装路径。
+
+```bash
+npm install -g --prefix "$HOME/.local" @tommyyang94/codex-viewer@latest
+"$HOME/.local/bin/codex-viewer" --version
+```
+
+如果 `command -v codex-viewer` 仍指向旧版，可用 `"$HOME/.local/bin/codex-viewer"` 直接启动新版。
+
+</details>
+
 根据你的使用习惯选择入口：
 
 | 入口 | 如何开始 | 在哪里查看 |

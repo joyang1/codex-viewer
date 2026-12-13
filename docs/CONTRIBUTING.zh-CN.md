@@ -43,6 +43,10 @@ npm run pack:check
 3. 向 `main` 提交草稿 PR。Codex 开发的 PR 标题可写成 `[codex] 让请求追踪跟随当前会话`。
 4. 说明解决的问题、用户可见的变化、验证步骤和已知限制。检查通过后标记为可评审，评审通过后再合并。
 
+### Codex 署名
+
+对于由 Codex 编写的改动，在仓库中执行一次 `sh .github/ai_commit_config.sh`，之后可用 `git codex-commit -m "改动摘要"` 代替 `git commit`。脚本只在当前仓库添加命令别名，不修改你的 Git 身份。共同完成的改动请保留自己的作者身份，在提交信息末尾空一行，再加上 `Co-authored-by: Codex <noreply@openai.com>`。压缩合并 PR 时请保留这行署名。
+
 ## 发布版本
 
 本节仅供维护者使用。推送到 `main`、推送匹配 `v*` 的标签或手动触发时，[发布工作流](https://github.com/joyang1/codex-viewer/blob/main/.github/workflows/publish.yml)会运行测试并检查打包内容。如果本地版本与 npm 最新版本相同，就跳过发布。
