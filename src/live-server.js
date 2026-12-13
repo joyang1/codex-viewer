@@ -76,6 +76,12 @@ export function parseCodexConfigDefaults(text) {
     if (inSection) {
       continue;
     }
+    const window = trimmed.match(/^model_context_window\s*=\s*\+?([1-9](?:_?\d)*)\s*(?:#.*)?$/);
+    if (window) {
+      const tokens = Number(window[1].replaceAll('_', ''));
+      if (Number.isSafeInteger(tokens)) defaults.model_context_window = tokens;
+      continue;
+    }
     const match = trimmed.match(/^([A-Za-z0-9_.-]+)\s*=\s*"([^"]*)"$/);
     if (!match) {
       continue;
@@ -1633,7 +1639,7 @@ export async function startServer({ host = '127.0.0.1', port = 3789, options = {
 
   app.get('/api/models', async (_req, res) => {
     systemDefaults = await readCodexConfigDefaults(String(options.configPath || defaultCodexConfigPath));
-    const catalog = await readLocalModels(options.modelsCachePath || path.join(defaultCodexHome, 'models_cache.json'));
+    const catalog = await readLocalModels(options.modelsCachePath || path.join(defaultCodexHome, 'models_cache.json'), systemDefaults);
     res.set('Cache-Control', 'no-store').json({ ...catalog, defaults: systemDefaults });
   });
 

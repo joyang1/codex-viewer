@@ -114,7 +114,7 @@ Use **Context JSON** to expand individual fields or switch to formatted source. 
 Open the meter next to **Send**. The window belongs to the active Codex session, not the model's advertised API maximum. It excludes unsent drafts and is not cumulative usage.
 
 - **Reported by Codex** uses the native `last_token_usage` and `model_context_window` directly. This takes precedence over estimates.
-- **Local estimate** uses the latest response when available, or `?` before the first response. For the limit, the viewer applies the [usable percentage in Codex's model catalog](https://github.com/openai/codex/blob/main/codex-rs/protocol/src/openai_models.rs) once, if provided. The GPT-6.2-Sol example below uses 500k × 95% = 475k. The [active configuration](https://developers.openai.com/codex/config-reference/) can differ.
+- **Local estimate** uses the latest response for usage, or `?` before the first response. For the limit, the viewer reads the top-level `model_context_window` in [config.toml](https://developers.openai.com/codex/config-reference/) and caps it at the model's known maximum. If unset, it uses the cached model window. It then applies the [usable percentage](https://github.com/openai/codex/blob/main/codex-rs/protocol/src/openai_models.rs) once, if available. The GPT-6.2-Sol example below shows 500k × 95% = 475k.
 
 <img src="./docs/screenshots/usage-en.png" width="390" alt="Context window with token usage and a separate character breakdown">
 
