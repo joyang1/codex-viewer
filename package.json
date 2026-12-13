@@ -17,6 +17,7 @@
     "public",
     "docs",
     "README.md",
+    "CONTRIBUTING.md",
     "LICENSE"
   ],
   "scripts": {
