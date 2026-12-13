@@ -138,7 +138,7 @@ npm ci
 npm start -- --port 3789
 ```
 
-提交前运行 `npm test` 和 `npm run pack:check`。更多信息见 [Codex 协议对照](./upstream-compatibility.md)、[上下文验证方法](./context-verification.md)、[协作与发布指南](../CONTRIBUTING.md)及[发布工作流](../.github/workflows/publish.yml)。
+提交前运行 `npm test` 和 `npm run pack:check`。更多信息见 [Codex 协议对照](./upstream-compatibility.md)、[上下文验证方法](./context-verification.md)、[协作与发布指南](./CONTRIBUTING.zh-CN.md)及[发布工作流](../.github/workflows/publish.yml)。
 
 ## 许可证
 

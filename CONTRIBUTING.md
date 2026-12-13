@@ -1,144 +1,68 @@
-# Contributing To codex-viewer
+<h1 align="center">Contributing to codex-viewer</h1>
 
-## Branch Strategy
+<p align="center">
+  <strong>English</strong> | <a href="./docs/CONTRIBUTING.zh-CN.md">简体中文</a>
+</p>
 
-- `main`：稳定分支，只接收已通过验证和代码评审的改动
-- `codex/*`：Codex 或日常开发分支
-- `feat/*`、`fix/*`：也可以保留给人工开发使用
+codex-viewer observes Codex. It should show what the CLI actually sent and received, not rebuild conversation history from the chat UI. Keep captured requests separate from context inferred by linking responses.
 
-推荐分支命名：
+## Run locally
 
-```bash
-codex/<short-description>
-```
-
-例如：
+Start from an up-to-date `main`. Use `codex/*` for Codex work, or `feat/*` and `fix/*` for features and fixes. For example:
 
 ```bash
-codex/real-gpt-trace
-codex/npm-release
-fix/json-modal-scroll
+git switch main
+git pull --ff-only
+git switch -c codex/trace-navigation
+npm ci
+npm start -- --port 3789
 ```
 
-## Local Development Checklist
+Open [127.0.0.1:3789](http://127.0.0.1:3789). See the [README](./README.md) for prerequisites and proxy setup.
 
-开始开发前：
-
-```bash
-npm install
-```
-
-提交前至少执行：
+## Verify your change
 
 ```bash
 npm test
 npm run pack:check
 ```
 
-如果改动涉及前端界面，建议额外手动检查：
+Add a regression test for a bug fix. Review the package file list before submitting. For changes to the viewer, check the relevant interactions:
 
-- `codex input`
-- `request visualization`
-- `timeline`
-- `protocol`
-- `view json`
+- **Capture:** Trace a request, its response and a tool result. Compare the raw request with the linked context across turns, including after compaction. Flag missing history rather than filling it in.
+- **Workspace:** Send and stop a task. Switch conversations and check that the trace follows the active conversation.
+- **Interface:** Check both languages and color schemes. Expand, copy and download the full JSON. Verify that folding a node does not change the export.
+- **CLI:** If packaging or startup changed, test the packed CLI in a clean directory.
 
-## Pull Request Workflow
+See the [verification guide](./docs/context-verification.md) and [Codex protocol notes](./docs/upstream-compatibility.md) for capture examples and limitations.
 
-1. 从 `main` 创建新分支
+## Open a pull request
 
-```bash
-git checkout main
-git pull
-git checkout -b codex/<short-description>
-```
+1. Review your diff and stage only the intended files. Keep credentials, certificates, private keys, local logs, temporary files, `.codex-viewer/mitm-ca/`, `.npm-cache/` and `node_modules/` out of Git. Use synthetic data in fixtures and screenshots.
+2. Commit with a short summary and run `git push -u origin HEAD`.
+3. Open a draft PR against `main`. For Codex work, use a title such as `[codex] Keep the trace in sync with the conversation`.
+4. Describe the problem, user-visible changes, verification steps and known limitations. Mark the PR ready for review when checks pass. Merge only after review.
 
-2. 完成开发与自测
+## Publish a release
 
-3. 提交代码
+For maintainers only. The [publish workflow](https://github.com/joyang1/codex-viewer/blob/main/.github/workflows/publish.yml) runs on pushes to `main`, tags matching `v*` and manual dispatches. It tests the checkout, checks the tarball and skips publishing when the local version matches npm's latest version.
 
-```bash
-git add .
-git commit -m "short summary"
-```
+1. In the [npm package settings](https://www.npmjs.com/package/@tommyyang94/codex-viewer), check the [trusted publisher](https://docs.npmjs.com/trusted-publishers/). Select GitHub Actions, owner `joyang1`, repository `codex-viewer`, filename `publish.yml` and no environment. The workflow needs permission to run `npm publish`.
+2. On a release branch, use `npm version patch --no-git-tag-version` for a patch release, or choose the appropriate version. Include both `package.json` and `package-lock.json` in the PR.
+3. After the merge, check the [workflow run](https://github.com/joyang1/codex-viewer/actions/workflows/publish.yml) and verify the published version with `npm view @tommyyang94/codex-viewer version`.
 
-4. 推送分支
+### If publishing fails
 
-```bash
-git push -u origin HEAD
-```
+A registry `404` during upload does not necessarily mean the package is missing. Check the package name and trusted publisher settings before retrying. Local `npm whoami` checks your own login, not the workflow's identity.
 
-5. 创建 Draft PR
-
-PR 标题建议：
-
-```text
-[codex] short summary
-```
-
-6. 在 PR 描述中写清楚：
-
-- 改了什么
-- 为什么要改
-- 用户能看到什么变化
-- 如何验证
-- 是否有风险或已知限制
-
-7. 完成 Code Review 后再转为 Ready for review / 合并
-
-## PR Review Focus
-
-评审时重点看：
-
-- 是否影响请求拦截链路
-- request / response / tool call / tool response 展示是否清晰
-- 多轮上下文是否被正确保留
-- npm CLI 安装与启动是否仍然可用
-- 是否引入了敏感文件、证书、私钥或本地缓存
-
-## Sensitive Files
-
-以下文件或目录不要提交：
-
-- `.codex-viewer/mitm-ca/`
-- `.npm-cache/`
-- `node_modules/`
-- 本地日志、临时文件、证书和私钥
-
-## Release Flow
-
-默认推荐用 GitHub Actions 发布，而不是本地发布。
-
-### GitHub Actions Release
-
-1. 确保默认分支已经包含：
-   - `.github/workflows/publish.yml`
-2. 在 npm 包 `@tommyyang94/codex-viewer` 的设置中配置 Trusted Publisher：
-   - GitHub user/org: `joyang1`
-   - repository: `codex-viewer`
-   - workflow filename: `publish.yml`
-3. 在 `main` 上提升版本并推送：
+For a local release, use a clean checkout of the reviewed version. Confirm the version is not already published and the signed-in account has publish access. Complete authentication in your browser or terminal, never in a PR or chat.
 
 ```bash
-git checkout main
-git pull
-npm version patch
-git push origin main --follow-tags
-```
-
-4. GitHub Actions 会在推到 `main` 后自动运行
-5. 如果该版本尚未发布，会自动发布到 npm
-6. 如果该版本已经存在，会自动跳过发布
-
-### Local Fallback Release
-
-如果必须本地发布，再执行：
-
-```bash
-npm whoami
+npm login --registry=https://registry.npmjs.org
+npm whoami --registry=https://registry.npmjs.org
+npm ci
 npm test
 npm run pack:check
-npm publish --access public --otp=<6-digit-code>
+npm publish --access public --registry=https://registry.npmjs.org
+npm view @tommyyang94/codex-viewer version --registry=https://registry.npmjs.org
 ```
-
-如果账号启用了 2FA，本地发布必须补 `--otp=<code>`。
