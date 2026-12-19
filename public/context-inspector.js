@@ -1,4 +1,4 @@
-import { buildContextChain, matchesRequest, sameContextSession, requestSessionId } from './context-chain.js';
+import { buildContextChain, matchesRequest, nativeRunThreads, sameContextSession, requestSessionId } from './context-chain.js';
 import { requestContextFor } from './conversation-trace.js';
 import { inspectHarnessEvidence } from './harness-evidence.js';
 import { describeRequestSequence } from './context-selection.js';
@@ -85,7 +85,8 @@ export function inspectRequestContext(events, selectedId, { scope = 'sent' } = {
   if (!direct && (selected?.direction === 'client_to_server' || selected?.type === 'network.request') && (selected.body_truncated || selected.body_json_truncated || selected.body_decode_error)) return null;
   const anchor = direct?.event || (selected ? requestContextFor(events, selected, sources).modelRequest : allRequests.at(-1)?.event);
   if (anchor?.type !== 'model.request') return null;
-  const requests = allRequests.filter((entry) => sameContextSession(entry.event, anchor));
+  const threads = nativeRunThreads(events);
+  const requests = allRequests.filter((entry) => sameContextSession(entry.event, anchor, threads));
   const request = requests.find((entry) => entry.event.id === anchor.id);
   if (!request) return null;
   const position = requests.indexOf(request);
@@ -95,7 +96,7 @@ export function inspectRequestContext(events, selectedId, { scope = 'sent' } = {
   const prior = previous?.payload?.request_body;
   const inputKey = Object.hasOwn(body, 'input') ? 'input' : 'messages';
   const sentInput = Array.isArray(body[inputKey]) ? body[inputKey] : body[inputKey] == null ? [] : [body[inputKey]];
-  const chain = buildContextChain(events, request.event.id);
+  const chain = buildContextChain(events, request.event.id, threads);
   const conversationRecords = chain.records.filter((record) => record.index <= chain.current.index);
   const input = scope === 'linked' ? chain.linked.map((entry) => entry.value) : sentInput;
   const priorInput = prior?.[inputKey];

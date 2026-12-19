@@ -97,6 +97,8 @@ body[data-detail-tab='context'] .detail-scroll { display: block; padding: 0; ove
 .cx-scope .cx-json-actions [data-context-json='copy'] { border: 1px solid var(--wb-line); color: var(--wb-text); }
 .cx-copy-status { margin: 0; padding: 0 28px 12px; color: var(--wb-muted); font-size: 11px; overflow-wrap: anywhere; }
 .cx-copy-status:empty { display: none; }
+.cx-handoff { margin: 0; padding: 7px 16px; color: var(--wb-text); background: var(--wb-selected); font-size: 12px; }
+.cx-handoff:empty { display: none; }
 .cx-workbench .cx-full-json { margin: 0 auto; padding: 20px; background: var(--wb-sidebar); border: 1px solid var(--wb-line); border-radius: 10px; font: 12px/1.8 'SFMono-Regular', Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 2; }
 .cx-json-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin: 18px 0 8px; }
 .cx-json-modes, .cx-json-tree-actions { display: flex; gap: 4px; flex-wrap: wrap; }

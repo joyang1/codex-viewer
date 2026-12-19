@@ -36,10 +36,27 @@ export function matchesRequest(request, event) {
   return !turn || !expected || turn === expected;
 }
 
-export function sameContextSession(left, right) {
+// A provider may omit client_metadata on every request. Group resumed runs
+// only when the CLI identifies the thread and no evidence contradicts it.
+export function nativeRunThreads(events) {
+  const threads = new Map();
+  const confirmed = new Set();
+  for (const event of events) {
+    if (!(event.runId > 0)) continue;
+    const thread = requestSessionId(event);
+    if (!thread) continue;
+    if (event.type === 'thread.started' && event.stream === 'stdout') confirmed.add(event.runId);
+    if (!threads.has(event.runId)) threads.set(event.runId, thread);
+    else if (threads.get(event.runId) !== thread) threads.set(event.runId, null);
+  }
+  for (const run of threads.keys()) if (!confirmed.has(run) || !threads.get(run)) threads.delete(run);
+  return threads;
+}
+
+export function sameContextSession(left, right, threads) {
   if (left === right) return true;
-  const a = requestSessionId(left);
-  const b = requestSessionId(right);
+  const a = requestSessionId(left) || threads?.get(left?.runId);
+  const b = requestSessionId(right) || threads?.get(right?.runId);
   if (a || b) return Boolean(a && b && a === b);
   if (left?.runId !== right?.runId) return false;
   if (left?.runId) return true;
@@ -47,7 +64,7 @@ export function sameContextSession(left, right) {
   return Boolean(socket(left) && socket(left) === socket(right));
 }
 
-export function buildContextChain(events, selectedId) {
+export function buildContextChain(events, selectedId, threads = nativeRunThreads(events)) {
   const sources = new Map(events.map((event) => [event.id, event]));
   const selected = sources.get(selectedId);
   const records = [];
@@ -60,7 +77,7 @@ export function buildContextChain(events, selectedId) {
   const truncated = (event) => event?.body_truncated || event?.body_json_truncated;
   for (const [index, event] of events.entries()) {
     if (event.type === 'model.request') {
-      if (selected && !sameContextSession(event, selected)) { active.delete(streamKey(event)); continue; }
+      if (selected && !sameContextSession(event, selected, threads)) { active.delete(streamKey(event)); continue; }
       const body = event.payload?.request_body;
       if (!body || typeof body !== 'object') continue;
       const key = streamKey(event);
