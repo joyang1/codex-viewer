@@ -1,7 +1,7 @@
 <h1 align="center">codex-viewer</h1>
 
 <p align="center">
-  <strong>English</strong> | <a href="./docs/README.zh-CN.md">简体中文</a>
+  <strong>English</strong> | <a href="https://github.com/joyang1/codex-viewer/blob/main/docs/README.zh-CN.md">简体中文</a>
 </p>
 
 <p align="center">
@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://www.npmjs.com/package/@tommyyang94/codex-viewer"><img alt="npm" src="https://img.shields.io/npm/v/@tommyyang94/codex-viewer?style=flat-square&amp;color=ff6b21"></a>
-  <a href="./LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-52ad00?style=flat-square"></a>
+  <a href="https://github.com/joyang1/codex-viewer/blob/main/LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-52ad00?style=flat-square"></a>
   <a href="https://github.com/joyang1/codex-viewer"><img alt="GitHub: joyang1/codex-viewer" src="https://img.shields.io/badge/GitHub-joyang1%2Fcodex--viewer-181818?style=flat-square&amp;logo=github&amp;logoColor=white"></a>
 </p>
 
@@ -22,9 +22,18 @@ npx @tommyyang94/codex-viewer --port 3789
 
 Open [127.0.0.1:3789](http://127.0.0.1:3789). Already using Codex in a terminal? Open **Local proxy** and copy the connection command.
 
-![Request trace with separate System Prompt, Skills, Tools and ordered input views](./docs/screenshots/context-en.png)
+![Request trace with instruction layers, tool definitions and ordered input](https://raw.githubusercontent.com/joyang1/codex-viewer/main/docs/screenshots/context-en.png)
 
 *One turn, two generation requests and one connection prewarm. All screenshots use synthetic data.*
+
+## What's new in 0.1.5
+
+- **Inspect a turn.** Separate permissions, agent roles and tool registry changes from the system prompt. Jump from a registry change to the exact input that introduced it.
+- **See where tokens go.** Compare local token estimates for System Prompt, Tools, Conversation, MCP and Skills, or switch to character counts.
+- **Keep the trace in view.** Opening a task event can now show a labeled preview of a captured request from the same run. Compressed HTTP and binary WebSocket JSON are supported.
+- **Read and search.** Markdown tables, lists and code blocks render in live and saved conversations. Standalone Codex web search now uses the correct provider route.
+
+Upgrading? Stop the previous viewer, then run `npx @tommyyang94/codex-viewer@0.1.5 --port 3789`. Reload the browser tab.
 
 ## Quick start
 
@@ -72,7 +81,11 @@ In the example above, the first generation request contains two developer messag
 | **Session context** | Three earlier inputs + two previous tool calls + two new results = **seven ordered items**. The current answer is not part of its own input. |
 | **Session request history** | The captured requests through this point, including the prewarm, retries if any and previous baselines. |
 
-Each numbered block opens one input item, not a percentage of the token budget. **System Prompt** shows top-level `instructions` and system/developer messages. **Skills** points back to tagged sections or Markdown headings in the source, not evidence of execution. **Tools** shows schemas, namespaces and `additional_tools`. Top-level declarations from older requests are not assumed to be active.
+Each numbered block opens one original input item, not a percentage of the token budget. The directory separates **System Prompt** (base and other instructions), **Skills**, **Permissions** (sandbox and approvals), and **Agent Harness** (roles and collaboration modes). Several sections can come from one developer message. The input sequence and JSON keep that message intact.
+
+**Tool Registry** shows the initial deferred tool catalog and later namespace changes in input order. Registering, removing and re-registering one namespace produces three distinct events. **Tools** lists schemas and `additional_tools`; **Tool calls / results** shows executions. A declaration alone does not establish current availability or execution.
+
+![Tool Registry showing a namespace being registered, removed and registered again](https://raw.githubusercontent.com/joyang1/codex-viewer/main/docs/screenshots/registry-en.png)
 
 Select an earlier request to pin it, **Changes** to compare adjacent requests or **Latest context** to follow new calls again. A `generate: false` prewarm does not count as a generation attempt. A generation attempt is not necessarily a successful answer or a whole user turn.
 
@@ -80,7 +93,7 @@ Select an earlier request to pin it, **Changes** to compare adjacent requests or
 
 **Tool execution trace** pairs each model call with its returned result by `call_id`. Jump to either request to see when the model first received the result. Native thread, turn and item events are shown separately from network evidence.
 
-![Two tool calls with arguments, matching results and links to the source requests](./docs/screenshots/tools-en.png)
+![Two tool calls with arguments, matching results and links to the source requests](https://raw.githubusercontent.com/joyang1/codex-viewer/main/docs/screenshots/tools-en.png)
 
 ### Inspect and export JSON
 
@@ -96,13 +109,13 @@ Use **Context JSON** to expand individual fields or switch to formatted source. 
 <details>
 <summary>View the expandable JSON inspector</summary>
 
-![Context JSON tree with copy, download and expansion controls](./docs/screenshots/json-en.png)
+![Context JSON tree with copy, download and expansion controls](https://raw.githubusercontent.com/joyang1/codex-viewer/main/docs/screenshots/json-en.png)
 
 </details>
 
 ## Work in the browser
 
-![Workspace with project picker, example prompts, attachments, model selection and context meter](./docs/screenshots/workspace-en.png)
+![Workspace with project picker, example prompts, attachments, model selection and context meter](https://raw.githubusercontent.com/joyang1/codex-viewer/main/docs/screenshots/workspace-en.png)
 
 - **Sessions.** The first message runs `codex exec --json`. Later turns use `codex exec resume` with the ID from `thread.started` and only the new input. Starting a chat clears its trace view, not previous captures. Reopening a saved chat restores its trace. Legacy chats without a native ID are read-only; export them or start a new chat without replaying their text.
 - **Models.** The picker reads the local cache under `CODEX_HOME`. A listed model is not a guarantee of account access. Reload to discard a temporary override. Use `--codex-bin` to select the same CLI build as your desktop client.
@@ -116,9 +129,9 @@ Open the meter next to **Send**. The window belongs to the active Codex session,
 - **Reported by Codex** uses the native `last_token_usage` and `model_context_window` directly. This takes precedence over estimates.
 - **Local estimate** uses the latest response for usage, or `?` before the first response. For the limit, the viewer reads the top-level `model_context_window` in [config.toml](https://developers.openai.com/codex/config-reference/) and caps it at the model's known maximum. If unset, it uses the cached model window. It then applies the [usable percentage](https://github.com/openai/codex/blob/main/codex-rs/protocol/src/openai_models.rs) once, if available. The GPT-6.2-Sol example below shows 500k × 95% = 475k.
 
-<img src="./docs/screenshots/usage-en.png" width="390" alt="Context window with token usage and a separate character breakdown">
+<img src="https://raw.githubusercontent.com/joyang1/codex-viewer/main/docs/screenshots/usage-en.png" width="390" alt="Context window and estimated tokens for five input categories">
 
-The colored breakdown measures **input characters, not tokens**. Skills are subtracted from their source text to avoid counting them twice. Recognizable MCP definitions count as MCP; calls and results count as conversation. Images, audio and encrypted content are not converted into token guesses.
+The colored bar shows **estimated tokens in the latest captured input**. Switch to **Show characters** for text lengths. The browser tokenizes visible text and compact tool schemas locally with `o200k_base`. Percentages are shares of that input, not the whole window or a billing breakdown. Skills are counted once; MCP covers recognizable definitions, while calls and results count as Conversation. Media and encrypted content are excluded, so the sum can differ from Codex's reported usage.
 
 ### Reading capture statistics
 
@@ -130,7 +143,7 @@ A filtered trace export freezes the matching rows before fetching deferred raw b
 
 - **Continuation and compaction.** The viewer follows captured response IDs. A full resend or a new post-compaction baseline replaces the earlier input. Pre-compaction traffic stays in history, not in the new input. Run `/compact` in native Codex.
 - **Missing evidence.** Uncaptured requests, hidden server state and encrypted reasoning cannot be reconstructed. Missing references and truncated captures are flagged. A resolved chain does not guarantee every original frame is still available.
-- **Transport.** The proxy forwards HTTP, SSE and WebSocket payloads without flattening messages or converting WebSocket traffic to SSE. It decodes compressed HTTP bodies only on the observation copy. Zstd requires runtime support. `session.request` describes a viewer task; `source_event_id` links a derived `model.request` to its raw event.
+- **Transport.** The proxy forwards HTTP, SSE and WebSocket payloads without flattening messages or converting WebSocket traffic to SSE. It decodes compressed HTTP bodies only on the observation copy, with a bounded single-frame fallback when native Zstd is unavailable. `session.request` describes a viewer task; `source_event_id` links a derived `model.request` to its raw event.
 - **Retention.** The default checkpoint is `.codex-viewer/capture-<port>.json` under the startup project. Restarting restores observations, not running tasks. Stream deltas and auxiliary events may be dropped before context evidence, so long sessions can exceed the soft event budget. New events and evictions are written to a private `.json.journal` beside the checkpoint. Stop the service and back up **both files together**. A crash can lose recent changes. The byte budget limits the serialized size of retained events, not peak RAM or disk space during compaction. The oldest evidence can be evicted at this limit; the capture notice reports losses.
 
 ### Network troubleshooting
@@ -167,8 +180,8 @@ npm ci
 npm start -- --port 3789
 ```
 
-Run `npm test` and `npm run pack:check` before submitting changes. See the [Codex protocol notes](./docs/upstream-compatibility.md), [verification guide](./docs/context-verification.md), [contribution and release guide](./CONTRIBUTING.md) and [publish workflow](./.github/workflows/publish.yml).
+Run `npm test` and `npm run pack:check` before submitting changes. See the [Codex protocol notes](https://github.com/joyang1/codex-viewer/blob/main/docs/upstream-compatibility.md), [verification guide](https://github.com/joyang1/codex-viewer/blob/main/docs/context-verification.md), [contribution and release guide](https://github.com/joyang1/codex-viewer/blob/main/CONTRIBUTING.md) and [publish workflow](https://github.com/joyang1/codex-viewer/blob/main/.github/workflows/publish.yml).
 
 ## License
 
-[MIT](./LICENSE). This is an independent project, not an official OpenAI application. The [Codex icons](./public/assets/NOTICE.md) are OpenAI brand assets and are not covered by the MIT license.
+[MIT](https://github.com/joyang1/codex-viewer/blob/main/LICENSE). This is an independent project, not an official OpenAI application. The [Codex icons](https://github.com/joyang1/codex-viewer/blob/main/public/assets/NOTICE.md) are OpenAI brand assets and are not covered by the MIT license.

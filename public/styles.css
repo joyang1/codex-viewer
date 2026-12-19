@@ -1702,39 +1702,39 @@ pre {
   line-height: 1.6;
 }
 
-.conversation-bubble.role-assistant .conversation-bubble-text p,
-.conversation-bubble.role-assistant .conversation-bubble-text ul,
-.conversation-bubble.role-assistant .conversation-bubble-text ol,
-.conversation-bubble.role-assistant .conversation-bubble-text pre,
-.conversation-bubble.role-assistant .conversation-bubble-text h1,
-.conversation-bubble.role-assistant .conversation-bubble-text h2,
-.conversation-bubble.role-assistant .conversation-bubble-text h3,
-.conversation-bubble.role-assistant .conversation-bubble-text h4 {
+.conversation-bubble .conversation-bubble-text p,
+.conversation-bubble .conversation-bubble-text ul,
+.conversation-bubble .conversation-bubble-text ol,
+.conversation-bubble .conversation-bubble-text pre,
+.conversation-bubble .conversation-bubble-text h1,
+.conversation-bubble .conversation-bubble-text h2,
+.conversation-bubble .conversation-bubble-text h3,
+.conversation-bubble .conversation-bubble-text h4 {
   margin: 0 0 10px;
 }
 
-.conversation-bubble.role-assistant .conversation-bubble-text > :last-child {
+.conversation-bubble .conversation-bubble-text > :last-child {
   margin-bottom: 0;
 }
 
-.conversation-bubble.role-assistant .conversation-bubble-text ul,
-.conversation-bubble.role-assistant .conversation-bubble-text ol {
+.conversation-bubble .conversation-bubble-text ul,
+.conversation-bubble .conversation-bubble-text ol {
   padding-left: 22px;
 }
 
-.conversation-bubble.role-assistant .conversation-bubble-text li {
+.conversation-bubble .conversation-bubble-text li {
   margin: 2px 0;
 }
 
-.conversation-bubble.role-assistant .conversation-bubble-text h1,
-.conversation-bubble.role-assistant .conversation-bubble-text h2,
-.conversation-bubble.role-assistant .conversation-bubble-text h3,
-.conversation-bubble.role-assistant .conversation-bubble-text h4 {
+.conversation-bubble .conversation-bubble-text h1,
+.conversation-bubble .conversation-bubble-text h2,
+.conversation-bubble .conversation-bubble-text h3,
+.conversation-bubble .conversation-bubble-text h4 {
   font-size: 15px;
   font-weight: 700;
 }
 
-.conversation-bubble.role-assistant .conversation-bubble-text code {
+.conversation-bubble .conversation-bubble-text code {
   font-family: inherit;
   font-size: 12px;
   padding: 1px 6px;
@@ -1742,7 +1742,7 @@ pre {
   background: rgba(16, 23, 33, 0.5);
 }
 
-.conversation-bubble.role-assistant .conversation-bubble-text pre.md-code {
+.conversation-bubble .conversation-bubble-text pre.md-code {
   overflow: auto;
   border: 1px solid rgba(73, 89, 108, 0.9);
   border-radius: 10px;
@@ -1750,7 +1750,7 @@ pre {
   padding: 10px;
 }
 
-.conversation-bubble.role-assistant .conversation-bubble-text pre.md-code code {
+.conversation-bubble .conversation-bubble-text pre.md-code code {
   background: transparent;
   padding: 0;
   border-radius: 0;
@@ -1759,7 +1759,7 @@ pre {
   display: block;
 }
 
-.conversation-bubble.role-assistant .conversation-bubble-text a {
+.conversation-bubble .conversation-bubble-text a {
   color: #8ebbf8;
   text-decoration: underline;
   text-underline-offset: 2px;

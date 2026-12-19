@@ -1,4 +1,4 @@
-import { contextComposition, CONTEXT_CATEGORIES } from './context-breakdown.js';
+import { contextComposition, CONTEXT_CATEGORIES, latestInputRequest } from './context-breakdown.js';
 import { matchesRequest, requestScope } from './context-chain.js';
 import { failedResponse, isSetup } from './context-selection.js';
 import { t } from './i18n.js';
@@ -74,31 +74,84 @@ export function mountContextWindow(container) {
       <div class="context-usage-total"><b id="contextWindowPercent">?</b><span id="contextWindowDetail"></span></div>
       <progress id="contextWindowProgress" max="100" data-i18n-aria-label="contextWindow.progress"></progress>
       <div class="context-window-basis" id="contextWindowBasis"></div>
-      <div class="context-usage-caption"><span data-i18n="contextUsage.composition"></span><span id="contextUsagePartial"></span></div>
+      <div class="context-usage-caption"><strong id="contextUsageMetric" data-i18n="contextUsage.tokenEstimate"></strong><button type="button" id="contextUsageSwitch" data-i18n="contextUsage.toChars"></button></div>
+      <div id="contextUsagePartial" role="status"></div>
       <div class="context-usage-stack" aria-hidden="true">${CONTEXT_CATEGORIES.map(key => `<span data-category="${key}"></span>`).join('')}</div>
-      <ul class="context-usage-legend">${CONTEXT_CATEGORIES.map(key => `<li data-category="${key}"><span class="context-usage-dot" aria-hidden="true"></span><span data-i18n="contextUsage.${key}"></span><span class="context-usage-chars"></span><b class="context-usage-share">?</b></li>`).join('')}</ul>
+      <ul class="context-usage-legend">${CONTEXT_CATEGORIES.map(key => `<li data-category="${key}"><span class="context-usage-dot" aria-hidden="true"></span><span data-i18n="contextUsage.${key}"></span><span class="context-usage-amount"></span><b class="context-usage-share">?</b></li>`).join('')}</ul>
       <p id="contextUsageEmpty" data-i18n="contextUsage.empty"></p>
       <details class="context-usage-method"><summary data-i18n="contextUsage.method"></summary><p data-i18n="contextUsage.explanation"></p><p id="contextUsageExcluded"></p><p id="contextWindowSource"></p><small id="contextUsageRequest"></small></details>
     </section>`;
   container.insertBefore(root, container.querySelector('.send-button'));
   let latest = { source: 'unknown' };
   let observation = { events: [] };
-  let cache;
-  function renderComposition(force = false) {
-    if (!root.open && force !== true) return;
-    const { events = [], threadId, runId } = observation;
-    if (!cache || cache.events !== events || cache.length !== events.length || cache.last !== events.at(-1) || cache.threadId !== threadId || cache.runId !== runId) {
-      cache = { events, length: events.length, last: events.at(-1), threadId, runId, value: contextComposition(events, { threadId, runId }) };
+  let cache, worker;
+  let sequence = 0;
+  let showTokens = true;
+  function estimate(segments) {
+    try {
+      if (!worker) {
+        worker = new Worker(new URL('./context-token-worker.js', import.meta.url), { type: 'module' });
+        worker.onmessage = ({ data: { id, counts } }) => {
+          if (id !== cache?.id) return;
+          cache.tokens = counts;
+          renderComposition();
+        };
+        worker.onerror = () => {
+          worker.terminate();
+          worker = null;
+          if (cache) cache.tokens = null;
+          renderComposition();
+        };
+      }
+      worker.postMessage({ id: cache.id, segments });
+    } catch {
+      cache.tokens = null;
+    }
+  }
+  function renderComposition() {
+    if (!root.open) return;
+    const { events = [], retained } = observation;
+    const request = latestInputRequest(events, observation);
+    // An appended output delta doesn't change this input. Recompute if older
+    // evidence was evicted or a new snapshot replaced the request.
+    const position = request ? events.lastIndexOf(request) : -1;
+    if (!cache || cache.request !== request || cache.position !== position || cache.first !== events[0]) {
+      const segments = [];
+      const value = request && contextComposition(events, { ...observation, onText: (key, text) => segments.push([key, text]) });
+      cache = { id: ++sequence, request, position, first: events[0], value };
+      if (value?.total) estimate(segments);
     }
     const data = cache.value;
+    const tokens = showTokens && cache.tokens !== null;
+    const total = tokens ? Object.values(cache.tokens || {}).reduce((sum, count) => sum + count, 0) : data?.total;
+    const metric = root.querySelector('#contextUsageMetric');
+    metric.dataset.i18n = tokens ? 'contextUsage.tokenEstimate' : 'contextUsage.composition';
+    metric.textContent = t(metric.dataset.i18n);
+    const toggle = root.querySelector('#contextUsageSwitch');
+    toggle.hidden = !data?.total || cache.tokens === null;
+    toggle.dataset.i18n = tokens ? 'contextUsage.toChars' : 'contextUsage.toTokens';
+    toggle.textContent = t(toggle.dataset.i18n);
     root.querySelector('#contextUsageEmpty').hidden = Boolean(data?.total);
-    root.querySelector('#contextUsagePartial').textContent = data?.incomplete ? t('contextUsage.partial') : '';
+    root.querySelector('.context-usage-legend').hidden = !data?.total;
+    root.querySelector('#contextUsagePartial').textContent = [
+      retained && t('contextUsage.previous', { count: retained.turn }),
+      data?.incomplete && t('contextUsage.partial'),
+      data?.total && cache.tokens === null && t('contextUsage.unavailable'),
+      data?.total && tokens && !cache.tokens && t('contextUsage.counting')
+    ].filter(Boolean).join(' · ');
     for (const key of CONTEXT_CATEGORIES) {
       const value = data?.categories.find(item => item.key === key);
       const row = root.querySelector(`li[data-category="${key}"]`);
-      row.querySelector('.context-usage-chars').textContent = data ? t('contextUsage.chars', { count: formatTokenCount(value.characters) }) : '';
-      row.querySelector('.context-usage-share').textContent = data?.total ? `${value.percent > 0 && value.percent < 0.1 ? '<0.1' : value.percent.toFixed(1)}%` : '?';
-      root.querySelector(`.context-usage-stack [data-category="${key}"]`).style.width = `${value?.percent || 0}%`;
+      const count = tokens ? cache.tokens?.[key] ?? 0 : value?.characters;
+      const percent = total ? count / total * 100 : 0;
+      const amount = row.querySelector('.context-usage-amount');
+      amount.classList.toggle('context-usage-chars', !tokens);
+      amount.classList.toggle('context-usage-tokens', tokens);
+      if (total) amount.dataset.count = count;
+      else delete amount.dataset.count;
+      amount.textContent = !total ? '…' : tokens ? count.toLocaleString() : t('contextUsage.chars', { count: formatTokenCount(count) });
+      row.querySelector('.context-usage-share').textContent = total ? `${percent > 0 && percent < 0.1 ? '<0.1' : percent.toFixed(1)}%` : '';
+      root.querySelector(`.context-usage-stack [data-category="${key}"]`).style.width = `${percent}%`;
     }
     root.querySelector('#contextUsageExcluded').textContent = data ? t('contextUsage.excluded', data.excluded) : '';
     root.querySelector('#contextUsageRequest').textContent = data ? `${t('contextUsage.request')}: ${data.requestId}` : '';
@@ -124,13 +177,18 @@ export function mountContextWindow(container) {
   }
   const close = (focus = false) => { root.open = false; if (focus) root.querySelector('summary').focus({ preventScroll: true }); };
   root.querySelector('.context-window-close').addEventListener('click', () => close(true));
-  root.addEventListener('toggle', renderComposition);
+  root.querySelector('#contextUsageSwitch').addEventListener('click', () => {
+    showTokens = !showTokens;
+    renderComposition();
+  });
+  root.addEventListener('toggle', () => {
+    if (root.open) return renderComposition();
+    root.querySelector('.context-usage-legend').hidden = true;
+    for (const amount of root.querySelectorAll('.context-usage-amount')) delete amount.dataset.count;
+  });
   document.addEventListener('pointerdown', event => { if (root.open && !root.contains(event.target)) close(); });
   document.addEventListener('focusin', event => { if (root.open && !root.contains(event.target)) close(); });
   root.addEventListener('keydown', event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(true); } });
-  document.addEventListener('codex-viewer:localechange', () => {
-    render();
-    if (cache && !root.open) renderComposition(true);
-  });
+  document.addEventListener('codex-viewer:localechange', render);
   return { update(data, options = {}) { latest = data; observation = options; render(); } };
 }

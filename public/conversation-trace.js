@@ -60,8 +60,41 @@ export function runTraceEvents(events, selected) {
 }
 
 function unreadableInput(event) {
-  return (event.type === 'network.request' || event.direction === 'client_to_server') &&
+  return (event?.type === 'network.request' || event?.direction === 'client_to_server') &&
     (event.body_truncated || event.body_json_truncated || event.body_decode_error);
+}
+
+export function missingCaptureReason(events, selected) {
+  if (unreadableInput(selected)) return selected.body_json_truncated || selected.body_truncated ? 'truncated' : 'decode';
+  if (events.some(event => event.type === 'model.request' && event.payload?.request_body)) return 'unlinked';
+  const run = runTraceEvents(events, selected);
+  const attempt = run.findLast(event => event.type === 'session.request');
+  const input = run.findLast(event => event.type === 'network.request' || event.direction === 'client_to_server');
+  if (input) {
+    if (input.body_json_truncated || input.body_truncated) return 'truncated';
+    if (input.body_decode_error) return 'decode';
+    return 'unrecognized';
+  }
+  if (attempt?.payload?.mode?.startsWith('native-') && attempt.payload.injected_base_urls === null) return 'bypass';
+  if (attempt && run.some(event => ['turn.completed', 'item.completed'].includes(event.type))) return 'noTraffic';
+  return 'missing';
+}
+
+// This is a navigation choice, not evidence that a raw event belongs to a
+// particular exchange. Never cross a submission boundary or a shared run.
+export function sameRunPreview(events, selectedId) {
+  const selected = events.find(event => event.id === selectedId);
+  if (!(selected?.runId > 0) || unreadableInput(selected) || selected.type === 'model.request') return null;
+  const run = runTraceEvents(events, selected);
+  const index = run.indexOf(selected);
+  const start = run.findLastIndex((event, i) => i <= index && event.type === 'session.request');
+  const end = run.findIndex((event, i) => i > index && event.type === 'session.request');
+  const segment = run.slice(Math.max(0, start), end < 0 ? undefined : end);
+  const generation = event => event.type === 'model.request' && event.payload?.request_body && !isSetup(event);
+  const before = segment.slice(0, segment.indexOf(selected) + 1).findLast(event => generation(event) || unreadableInput(event));
+  if (before) return generation(before) ? before : null;
+  const next = segment.find(event => generation(event) || unreadableInput(event));
+  return next && generation(next) ? next : null;
 }
 
 // The raw timeline follows individual frames. The inspector follows requests:

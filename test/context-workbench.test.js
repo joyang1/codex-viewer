@@ -122,6 +122,67 @@ test('developer content blocks keep their individual sources and full parent mes
   assert.match(renderContextWorkbench(inspected, { selectedNode: 'system:0:1' }).html, /Read only/);
 });
 
+test('instruction layers keep raw sources while the registry tracks removals and re-additions in order', () => {
+  const notice = (verb = '') => `<tools>\n${verb}deferred tool namespaces:\n- mcp__rea: Inspect\n</tools>`;
+  const developer = content => ({ role: 'developer', content });
+  const base = { input: [
+    developer('Core rules'),
+    developer([skill, '<permissions instructions>Read only</permissions instructions>',
+      '<tools>\nDeferred tool namespaces:\n- docs: Read\n- code\n</tools>'].map(text => ({ type: 'input_text', text }))),
+    developer('<multi_agent_role>Review</multi_agent_role>'),
+    developer('<multi_agent_mode>Default</multi_agent_mode>'),
+    developer(notice('Added ')), developer(notice('Removed '))
+  ] };
+  const delta = { previous_response_id: 'response', input: [developer(notice('Added '))] };
+  const events = [request('base', base), { id: 'completed', runId: 1, type: 'model.response.completed',
+    payload: { response: { id: 'response', output: [] } } }, request('delta', delta)];
+  const original = structuredClone(events);
+  const linked = inspectRequestContext(events, 'delta', { scope: 'linked' });
+  const nodes = buildContextNodes(linked);
+  const layer = group => nodes.filter(node => node.group === group);
+  assert.deepEqual(layer('system').map(n => n.value), [base.input[0]]);
+  assert.deepEqual(layer('permissions').map(n => n.source), ['input[1].content[1]']);
+  assert.equal(layer('agents').length, 2);
+  assert.equal(layer('skills').filter(n => n.catalog).length, 2);
+  assert.deepEqual(layer('registry').map(n => n.action), ['initial', 'add', 'remove', 'restore']);
+  assert.deepEqual(layer('registry')[0].names, ['docs', 'code']);
+  assert.deepEqual(layer('registry').map(n => n.inputIndex), [1, 4, 5, 6]);
+  assert.deepEqual(layer('registry').map(n => n.requestId), ['base', 'base', 'base', 'delta']);
+  assert.equal(layer('registry').at(-1).source, 'input[0]');
+  assert.equal(layer('registry').at(-1).value, delta.input[0]);
+  assert.deepEqual(layer('input').map(n => n.value), [...base.input, ...delta.input]);
+  const sent = inspectRequestContext(events, 'delta');
+  assert.deepEqual(buildContextNodes(sent).filter(n => n.action).map(n => n.action), ['add']);
+  const reset = inspectRequestContext([...events, request('fresh', { input: delta.input })], 'fresh', { scope: 'linked' });
+  assert.deepEqual(buildContextNodes(reset).filter(n => n.action).map(n => n.action), ['add']);
+  assert.deepEqual(events, original);
+});
+
+test('registry does not count quoted notices, tool definitions, results or unmarked text as changes', () => {
+  const text = '<tools>Added deferred tool namespaces:\n- mcp__sample: Example</tools>';
+  const input = [
+    { role: 'user', content: text },
+    { role: 'developer', content: 'An example: ' + text },
+    { type: 'function_call_output', output: text },
+    { type: 'additional_tools', role: 'developer', tools: [{ name: 'read' }] },
+    { role: 'developer', content: '<tools>Example <img src=x onerror=bad></tools>' }
+  ];
+  const inspected = inspectRequestContext([request('m', { input })], 'm');
+  const { html, nodes } = renderContextWorkbench(inspected, { selectedNode: 'group:registry' });
+  assert.deepEqual(nodes.filter(n => n.action).map(n => n.action), ['notice']);
+  assert.equal(nodes.filter(n => n.group === 'tools').length, 1);
+  assert.doesNotMatch(html, /<img/);
+});
+
+test('reasoning previews show only provided public summaries, not encrypted fields', () => {
+  const item = { type: 'reasoning', encrypted_content: 'opaque', summary: [{ type: 'summary_text', text: 'Public summary' }] };
+  assert.equal(readableContextText(item), 'Public summary');
+  const encrypted = readableContextText({ ...item, summary: [] });
+  assert.match(encrypted, /加密/);
+  assert.doesNotMatch(encrypted, /opaque/);
+  assert.doesNotMatch(readableContextText({ type: 'reasoning' }), /加密/);
+});
+
 test('custom tool calls and outputs have a dedicated input history view', () => {
   const input = [{ type: 'custom_tool_call', name: 'exec', call_id: 'a', input: 'ls' }, { type: 'custom_tool_call_output', call_id: 'a', output: 'README.md' }];
   const inspected = inspectRequestContext([request('a', { input })], 'a');

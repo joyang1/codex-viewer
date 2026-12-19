@@ -82,7 +82,9 @@ export function parseCodexConfigDefaults(text) {
     if (inSection) {
       continue;
     }
-    if (/^openai_base_url\s*=\s*['"]https?:\/\//.test(trimmed)) defaults.custom_inference=true;
+    // An explicit default ChatGPT URL still belongs on the standard proxy path.
+    const base = trimmed.match(/^openai_base_url\s*=\s*(['"])(https?:\/\/[^'"]+)\1/);
+    if (base && !/^https:\/\/chatgpt\.com\/backend-api\/codex\/?$/.test(base[2])) defaults.custom_inference = true;
     const window = trimmed.match(/^model_context_window\s*=\s*\+?([1-9](?:_?\d)*)\s*(?:#.*)?$/);
     if (window) {
       const tokens = Number(window[1].replaceAll('_', ''));
@@ -820,6 +822,9 @@ export async function startServer({ host = '127.0.0.1', port = 3789, options = {
   // npm exec and local installs can hoist @xterm beside the viewer package.
   app.use('/vendor/xterm', express.static(path.dirname(require.resolve('@xterm/xterm/package.json'))));
   app.use('/vendor/xterm-addon-fit', express.static(path.dirname(require.resolve('@xterm/addon-fit/package.json'))));
+  const markdownDir = path.dirname(require.resolve('markdown-it/package.json'));
+  app.get('/vendor/markdown-it.mjs', (_req, res) => res.sendFile('dist/browser/markdown-it.esm.min.mjs', { root: markdownDir }));
+  app.use('/vendor/tokenizer', express.static(path.join(path.dirname(require.resolve('gpt-tokenizer/package.json')), 'esm')));
 
   app.use(express.static(publicDir));
 
