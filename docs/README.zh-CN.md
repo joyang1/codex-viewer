@@ -56,7 +56,7 @@ npm install -g --prefix "$HOME/.local" @tommyyang94/codex-viewer@latest
 | **对话工作区** | 选择本地项目，保留默认模型。输入“哪个文件负责启动代理？”，用 Cmd/Ctrl + Enter 发送。 | 打开**请求追踪 → 当前会话**。 |
 | **原生终端** | 点击**本地代理 → 复制接入命令**，在项目的新终端里运行，再像平时一样使用 Codex。 | 打开**请求追踪 → 全部捕获**，查看从终端接入的会话。 |
 
-接入命令只对该进程覆盖 `openai_base_url` 和 `chatgpt_base_url`，不会修改全局配置，也不会自动接管已打开的桌面会话。第三方模型服务可能使用其他地址，可在**原始事件**中确认流量是否经过代理。
+接入命令只为该进程设置推理地址 `openai_base_url`。不再覆盖 `chatgpt_base_url`，让模型目录与 MCP 沿用原有链路。显式配置的顶层自定义推理地址优先。不会修改全局配置，也不会自动接管已打开的桌面会话。第三方模型服务可能使用其他地址，可在**原始事件**中确认流量是否经过代理。
 
 > **分享前请检查内容。** 请求可能包含源代码、提示词、文件、图片、工具输出和元数据。建议只监听本机回环地址，不要将 `.codex-viewer/` 提交到版本库。需要关闭代理存档时，使用 `--no-persist-capture`。
 
@@ -120,12 +120,22 @@ npm install -g --prefix "$HOME/.local" @tommyyang94/codex-viewer@latest
 
 彩色条展示**输入字符构成，不是分类 token 用量**。Skills 片段会从所属原文中扣除，避免重复计数。MCP 只统计可识别的工具定义，工具调用与回传计入对话。图片、音频和加密内容不按字符数猜测 token 用量。
 
+### 如何读捕获统计
+
+**当前会话**只统计该会话仍保留的事件，**全部捕获**使用服务端汇总。模型工具调用和 CLI 执行项分别展示，不相加。Skills 和 Tools 目录合并相同声明，可查看每次出现的位置；原始输入和字符统计仍保留重复内容。
+
+导出筛选结果时，先固定当前匹配的事件，再按需获取原始报文。导出文件中的统计对应筛选前的所选范围。如果所需原文已被淘汰，导出会停止，不用摘要代替原文。
+
 ## 捕获边界
 
 - **续接和压缩。** 只沿捕获到的响应 ID 关联历史。遇到全量重发或压缩后的新基线，以 Codex 发来的输入为准。压缩前的内容保留在请求历史中，不追加到新输入。需要手动压缩时，请在原生 Codex 中使用 `/compact`。
 - **缺失内容。** 未捕获的前序请求、服务端隐藏状态和加密推理内容无法还原。缺失引用和截断会明确提示。关联成功不意味着所有原始网络帧都还在。
 - **传输方式。** 代理转发 HTTP、SSE 和 WebSocket 载荷，不把消息列表拼成文本，也不把 WebSocket 转成 SSE。压缩的 HTTP 内容只在观测副本中解码，Zstd 需要运行时支持。`session.request` 是任务元数据，`model.request` 通过 `source_event_id` 关联原始事件。
-- **留存策略。** 默认存档为启动项目下的 `.codex-viewer/capture-<port>.json`。重启只恢复观测数据，不会重启任务。优先省略流式增量和辅助事件，因此长会话可能超过事件软预算。存档不会自动清理，异常退出可能丢失最近尚未写入的事件。
+- **留存策略。** 默认存档为启动项目下的 `.codex-viewer/capture-<port>.json`。重启只恢复观测数据，不会重启任务。优先省略流式增量和辅助事件，因此长会话可能超过事件软预算。新增事件和淘汰记录写入旁边的 `.json.journal`。备份时请先停止服务，**同时保留两个文件**。异常退出可能丢失最近尚未写入的事件。容量上限按保留事件的 JSON 字节数计算，不是内存或合并存档时的磁盘占用峰值。达到上限会从最旧的事件开始淘汰，包括上下文证据，页面会提示缺失数量。
+
+### 网络排查
+
+Viewer 遵循 HTTP(S) 代理环境变量和 `NO_PROXY`，macOS 下还会检查系统代理。出现 `UNABLE_TO_VERIFY_LEAF_SIGNATURE` 时请检查上游证书链。若公司代理使用私有 CA，在启动 Viewer 前设置 `NODE_EXTRA_CA_CERTS=/path/to/trusted-ca.pem`，指向可信 CA 文件。支持该能力的 Node 版本还会使用[系统信任库](https://nodejs.org/api/tls.html#tlsgetcacertificatestype)。证书校验始终开启，验证失败会返回不可重试的代理错误。连接中断后 Viewer 不会重放已发送的模型请求。
 
 ## 命令行参数
 
@@ -140,6 +150,8 @@ codex-viewer --cd /path/to/project --port 3789 --proxy-port 0
 | `--codex-bin` | 优先使用可执行的 `CODEX_APP_RUNTIME_CLI_PATH`，其次是 `PATH` 中的 `codex` | 指定 Codex CLI |
 | `--proxy-port` | `0` | 自动分配本地代理端口 |
 | `--max-events` | `3000` | 事件保留软预算 |
+| `--max-capture-mb` | `256` | 保留事件硬上限，单位 MiB，范围 1 至 384 |
+| `--response-timeout-ms` | `180000` | HTTP 及等待 Responses 响应的 WebSocket 无活动超时，不限制空闲连接的总时长 |
 | `--proxy-max-body`、`--proxy-max-ws`、`--proxy-max-json` | 每项 `4194304` | 捕获和解析上限，单位为字节，不限制实际转发量 |
 | `--capture-file` | 项目内默认存档 | 自定义存档路径 |
 | `--no-persist-capture` | 默认不启用 | 不保存也不恢复代理存档 |

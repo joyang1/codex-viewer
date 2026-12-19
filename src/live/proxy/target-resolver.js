@@ -16,15 +16,22 @@ export function resolveProxyTarget(
   rawUrl,
   {
     openAiOrigin = DEFAULT_OPENAI_ORIGIN,
-    chatgptOrigin = DEFAULT_CHATGPT_ORIGIN
+    chatgptOrigin = DEFAULT_CHATGPT_ORIGIN,
+    headers = {}
   } = {}
 ) {
   const url = new URL(String(rawUrl || '/'), 'http://localhost');
-  const pathname = normalizeSlashes(url.pathname || '/');
+  const tagged = url.pathname.match(/^\/_cv\/(\d+)(?=\/|$)/);
+  const pathname = normalizeSlashes(url.pathname.slice(tagged?.[0].length || 0) || '/');
   let origin = String(chatgptOrigin || DEFAULT_CHATGPT_ORIGIN).replace(/\/$/, '');
   let mappedPath = pathname;
 
-  if (isCodexResponsesPath(pathname)) {
+  const models = pathname === '/models' || pathname === '/models/';
+  const catalog = models && (tagged || url.searchParams.has('client_version') || headers['chatgpt-account-id']);
+  if ((isCodexResponsesPath(pathname) || models) && /^Bearer sk-/i.test(headers.authorization || '')) {
+    origin = String(openAiOrigin).replace(/\/$/, '');
+    mappedPath = '/v1' + pathname;
+  } else if (isCodexResponsesPath(pathname) || catalog || pathname === '/compact' || pathname === '/compact/') {
     mappedPath = `/backend-api/codex${pathname}`;
   } else if (isOpenAiApiPath(pathname)) {
     origin = String(openAiOrigin || DEFAULT_OPENAI_ORIGIN).replace(/\/$/, '');
@@ -34,6 +41,7 @@ export function resolveProxyTarget(
   }
 
   return {
+    ...(tagged ? { runId: Number(tagged[1]) } : {}),
     origin,
     path: `${mappedPath}${url.search || ''}`,
     url: `${origin}${mappedPath}${url.search || ''}`
@@ -77,7 +85,7 @@ function normalizeCommandToken(token) {
  * @param {string} baseUrl
  * @returns {string}
  */
-export function injectCodexBaseUrl(command, baseUrl) {
+export function injectCodexBaseUrl(command, baseUrl, { inferenceOnly = false } = {}) {
   const source = String(command || '');
   const trimmed = source.trim();
   if (!trimmed || !baseUrl) {
@@ -112,7 +120,7 @@ export function injectCodexBaseUrl(command, baseUrl) {
   if (!hasConfig('openai_base_url')) {
     configs.push(`-c openai_base_url='"${baseUrl}"'`);
   }
-  if (!hasConfig('chatgpt_base_url')) {
+  if (!inferenceOnly && !hasConfig('chatgpt_base_url')) {
     configs.push(`-c chatgpt_base_url='"${baseUrl}"'`);
   }
   if (configs.length === 0) {

@@ -4,13 +4,17 @@
 
 import { Buffer } from 'node:buffer';
 import { execFileSync } from 'node:child_process';
+import { BlockList, isIP } from 'node:net';
 import { URL } from 'node:url';
+import { upstreamTls } from './trust.js';
 import { HttpsProxyAgent } from 'https-proxy-agent';
 import { MAX_WS_CLOSE_REASON_BYTES, WS_CLOSE_CODE_RANGES } from './constants.js';
 
 // Cached system proxy settings
 let cachedSystemProxySettings = undefined;
-const proxyAgentCache = new Map();
+const loopback = new BlockList();
+loopback.addSubnet('127.0.0.0', 8);
+loopback.addAddress('::1', 'ipv6');
 
 /**
  * @returns {string} Current timestamp in ISO format
@@ -86,6 +90,30 @@ export function getSystemProxySettings() {
   return cachedSystemProxySettings;
 }
 
+function bypassProxy(hostname, port, rules) {
+  const host = hostname.toLowerCase().replace(/^\[|\]$|\.$/g, '');
+  const family = isIP(host);
+  if (host === 'localhost' || (family && loopback.check(host, 'ipv' + family))) return true;
+  return rules.toLowerCase().split(/[,\s]+/).some(entry => {
+    if (!entry) return false;
+    if (entry === '*') return true;
+    // Unbracketed IPv6 is always an address, never an address:port pair.
+    const [, name, required] = entry.match(/^(\[[^\]]+\]|[^:]+)(?::(\d+))?$/) || [null, entry];
+    if (required && required !== port) return false;
+    if (family) {
+      const [, ip, prefix] = name.replace(/^\[|\]$/g, '').match(/^([^/]+)(?:\/(\d+))?$/) || [];
+      const version = isIP(ip || '');
+      if (!version || Number(prefix) > (version === 4 ? 32 : 128)) return false;
+      const range = new BlockList();
+      if (prefix === undefined) range.addAddress(ip, 'ipv' + version);
+      else range.addSubnet(ip, Number(prefix), 'ipv' + version);
+      return range.check(host, 'ipv' + family);
+    }
+    const suffix = name.replace(/^\*?\.|\.$/g, '');
+    return host === suffix || host.endsWith('.' + suffix);
+  });
+}
+
 /**
  * Resolve proxy URL for a target URL
  * @param {string} targetUrl
@@ -93,15 +121,15 @@ export function getSystemProxySettings() {
  */
 export function resolveProxyUrl(targetUrl) {
   const target = new URL(String(targetUrl || ''));
-  if (['127.0.0.1', 'localhost', '[::1]'].includes(target.hostname)) return null;
   const secure = target.protocol === 'https:' || target.protocol === 'wss:';
+  const env = process.env;
+  const port = target.port || (secure ? '443' : '80');
+  if (bypassProxy(target.hostname, port, env.no_proxy?.trim() || env.NO_PROXY || '')) return null;
   const envProxy =
-    process.env.HTTPS_PROXY ||
-    process.env.https_proxy ||
-    process.env.HTTP_PROXY ||
-    process.env.http_proxy ||
-    process.env.ALL_PROXY ||
-    process.env.all_proxy;
+    (target.protocol === 'wss:' && (env.wss_proxy || env.WSS_PROXY)) ||
+    (target.protocol === 'ws:' && (env.ws_proxy || env.WS_PROXY)) ||
+    (secure && (env.https_proxy || env.HTTPS_PROXY)) ||
+    env.http_proxy || env.HTTP_PROXY || env.all_proxy || env.ALL_PROXY;
 
   if (envProxy) {
     return envProxy;
@@ -124,21 +152,24 @@ export function resolveProxyUrl(targetUrl) {
 }
 
 /**
- * Get or create proxy agent for a target URL
+ * Create a proxy agent for a target URL
  * @param {string} targetUrl
+ * @param {AbortSignal} [signal]
  * @returns {HttpsProxyAgent|undefined}
  */
-export function getProxyAgent(targetUrl) {
+export function getProxyAgent(targetUrl, signal) {
   const proxyUrl = resolveProxyUrl(targetUrl);
   if (!proxyUrl) {
     return undefined;
   }
 
-  if (!proxyAgentCache.has(proxyUrl)) {
-    proxyAgentCache.set(proxyUrl, new HttpsProxyAgent(proxyUrl));
-  }
-
-  return proxyAgentCache.get(proxyUrl);
+  if (!/^https?:\/\//i.test(proxyUrl)) throw Object.assign(new Error('An HTTP(S) upstream proxy URL is required'), { code: 'INVALID_PROXY' });
+  // CONNECT can stall before ClientRequest has a socket to destroy. Its signal
+  // must belong to this tunnel only, not a cached agent shared with other runs.
+  return new HttpsProxyAgent(proxyUrl, {
+    ...(/^https:/i.test(proxyUrl) ? upstreamTls() : {}),
+    signal
+  });
 }
 
 /**
@@ -221,7 +252,7 @@ export function normalizeHeaders(headers = {}) {
  */
 export function redactHeaders(headers = {}) {
   const out = { ...headers };
-  for (const key of ['authorization', 'proxy-authorization', 'cookie', 'set-cookie']) {
+  for (const key of ['authorization', 'proxy-authorization', 'api-key', 'x-api-key', 'cookie', 'set-cookie']) {
     if (out[key]) {
       out[key] = '[REDACTED]';
     }
@@ -291,26 +322,27 @@ export function safeJsonStringify(value, fallback = '') {
 }
 
 /**
- * Sanitize headers for forwarding
- * @param {Record<string, string>} headers
- * @returns {Record<string, string>}
+ * Strip hop-by-hop fields. Node handles framing separately on each connection.
  */
-export function sanitizeForwardHeaders(headers = {}) {
+export function endToEndHeaders(headers = {}) {
+  const hop = new Set([
+    'connection', 'proxy-authenticate', 'proxy-authorization', 'proxy-connection',
+    'upgrade', 'keep-alive', 'te', 'trailer', 'transfer-encoding'
+  ]);
+  for (const token of String(headers.connection || headers.Connection || '').toLowerCase().split(',')) {
+    hop.add(token.trim());
+  }
   const out = {};
   for (const [k, v] of Object.entries(headers)) {
-    const key = String(k || '').toLowerCase();
-    if (
-      key === 'host' ||
-      key === 'connection' ||
-      key === 'proxy-connection' ||
-      key === 'upgrade' ||
-      key === 'keep-alive' ||
-      key === 'transfer-encoding'
-    ) {
-      continue;
-    }
-    out[key] = v;
+    const key = k.toLowerCase();
+    if (!hop.has(key)) out[key] = v;
   }
+  return out;
+}
+
+export function sanitizeForwardHeaders(headers = {}) {
+  const out = endToEndHeaders(headers);
+  delete out.host;
 
   // Capture readable bodies by default.
   out['accept-encoding'] = 'identity';

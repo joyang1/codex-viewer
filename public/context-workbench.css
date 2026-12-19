@@ -61,7 +61,8 @@ body[data-detail-tab='context'] .detail-scroll { display: block; padding: 0; ove
 .cx-workbench { display: grid; grid-template-columns: 248px minmax(0, 1fr); height: 100%; min-height: 0; background: var(--wb-panel); }
 .cx-workbench * { box-sizing: border-box; }
 .cx-workbench button { font: inherit; cursor: pointer; border-radius: 8px; padding: 7px 10px; background: transparent; color: var(--wb-text); border: 1px solid var(--wb-line); box-shadow: none; }
-.cx-workbench button:hover { background: var(--wb-soft); }
+.cx-workbench button:enabled:hover { background: var(--wb-soft); }
+.cx-workbench button:disabled { cursor: not-allowed; color: var(--wb-muted); }
 .cx-workbench button:focus-visible, .cx-workbench input:focus-visible, .cx-workbench summary:focus-visible { outline: 2px solid var(--wb-focus); outline-offset: -2px; }
 .cx-workbench h4 { font-size: 13px; font-weight: 600; margin: 0; }
 .cx-workbench p { line-height: 1.7; }
@@ -147,6 +148,13 @@ body[data-detail-tab='context'] .detail-scroll { display: block; padding: 0; ove
 .cx-group > p { color: var(--wb-muted); font-size: 10px; margin: 6px 10px; }
 .cx-workbench .cx-node { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; text-align: left; border: 0; background: transparent; padding: 9px 11px; margin: 2px 0; font-size: 12px; border-radius: 7px; }
 .cx-node span { overflow-wrap: anywhere; }
+.cx-originals { margin: 6px 8px 12px; color: var(--wb-muted); font-size: 11px; }
+.cx-originals > summary, .cx-sources > summary { cursor: pointer; padding: 6px 0; }
+.cx-sources { margin: -12px 0 20px; font-size: 12px; color: var(--wb-muted); }
+.cx-sources ol { padding: 0; max-height: 14rem; overflow: auto; }
+.cx-sources li { display: flex; align-items: baseline; gap: 10px; padding: 6px 0; }
+.cx-sources button { flex-shrink: 0; border: 0; background: var(--wb-soft); color: var(--wb-text); border-radius: 6px; padding: 5px 8px; }
+.cx-sources code { overflow-wrap: anywhere; }
 .cx-node small { flex-shrink: 0; font-size: 10px; color: var(--wb-muted); }
 .cx-workbench .cx-node[aria-pressed='true'] { background: var(--wb-selected); color: var(--wb-accent); font-weight: 500; }
 .cx-workbench .cx-child { padding-left: 24px; color: var(--wb-muted); font-size: 11px; }

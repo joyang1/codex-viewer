@@ -75,6 +75,7 @@ export function buildContextExport(context) {
       total_wire_requests: sequence.total,
       total_generation_requests: sequence.generation,
       prewarm_requests: sequence.prewarm,
+      identified_retries: sequence.retries,
       latest_generation_request_id: sequence.latest?.requestId ?? null,
       later_generation_requests: sequence.laterGenerations,
       phase: 'before-selected-request',

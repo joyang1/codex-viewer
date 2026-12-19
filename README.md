@@ -56,7 +56,7 @@ Choose how you want to run Codex:
 | **Web workspace** | Select a local project. Keep the local model default. Ask “Which file starts the proxy?” and send with Cmd/Ctrl + Enter. | Open **Request trace → Current conversation**. |
 | **Native terminal** | Open **Local proxy → Copy connection command**. Run it in a new terminal in your project, then use Codex normally. | Open **Request trace → All captures** to see independently connected sessions. |
 
-The terminal command overrides `openai_base_url` and `chatgpt_base_url` for that process only. It does not change global settings or attach to an already running desktop session. Custom providers may use a different endpoint. Check **Raw events** to confirm traffic reaches the proxy.
+The terminal command redirects inference through a process-local `openai_base_url` while leaving `chatgpt_base_url` alone so model discovery and MCP keep their original routes. An explicit top-level custom inference URL takes precedence. It does not change global settings or attach to an already running desktop session. Custom providers may use a different endpoint. Check **Raw events** to confirm traffic reaches the proxy.
 
 > **Before sharing a trace:** Requests can contain source code, prompts, files, images, tool output and metadata. Keep the viewer on loopback, inspect exports before sharing and keep `.codex-viewer/` out of version control. Use `--no-persist-capture` to disable proxy checkpoints.
 
@@ -120,12 +120,22 @@ Open the meter next to **Send**. The window belongs to the active Codex session,
 
 The colored breakdown measures **input characters, not tokens**. Skills are subtracted from their source text to avoid counting them twice. Recognizable MCP definitions count as MCP; calls and results count as conversation. Images, audio and encrypted content are not converted into token guesses.
 
+### Reading capture statistics
+
+**Current conversation** counts retained events for the selected session. **All captures** uses the server totals. Model tool calls and CLI execution items are separate observations, not two counts to add. The Skills and Tools directories group identical declarations and link back to each occurrence; the original input and character counts still include repeated declarations.
+
+A filtered trace export freezes the matching rows before fetching deferred raw bodies. Its statistics describe the selected scope before filtering. If a required body is no longer retained, the export stops instead of substituting a preview.
+
 ## Capture boundaries
 
 - **Continuation and compaction.** The viewer follows captured response IDs. A full resend or a new post-compaction baseline replaces the earlier input. Pre-compaction traffic stays in history, not in the new input. Run `/compact` in native Codex.
 - **Missing evidence.** Uncaptured requests, hidden server state and encrypted reasoning cannot be reconstructed. Missing references and truncated captures are flagged. A resolved chain does not guarantee every original frame is still available.
 - **Transport.** The proxy forwards HTTP, SSE and WebSocket payloads without flattening messages or converting WebSocket traffic to SSE. It decodes compressed HTTP bodies only on the observation copy. Zstd requires runtime support. `session.request` describes a viewer task; `source_event_id` links a derived `model.request` to its raw event.
-- **Retention.** The default checkpoint is `.codex-viewer/capture-<port>.json` under the startup project. Restarting restores observations, not running tasks. Stream deltas and auxiliary events may be dropped before context evidence, so long sessions can exceed the soft event budget. Checkpoints grow until removed. A crash can lose recent changes.
+- **Retention.** The default checkpoint is `.codex-viewer/capture-<port>.json` under the startup project. Restarting restores observations, not running tasks. Stream deltas and auxiliary events may be dropped before context evidence, so long sessions can exceed the soft event budget. New events and evictions are written to a private `.json.journal` beside the checkpoint. Stop the service and back up **both files together**. A crash can lose recent changes. The byte budget limits the serialized size of retained events, not peak RAM or disk space during compaction. The oldest evidence can be evicted at this limit; the capture notice reports losses.
+
+### Network troubleshooting
+
+Viewer respects HTTP(S) proxy environment variables and `NO_PROXY`. On macOS it also checks system proxy settings. For `UNABLE_TO_VERIFY_LEAF_SIGNATURE`, check the upstream certificate chain. If your organization uses a private CA, set `NODE_EXTRA_CA_CERTS=/path/to/trusted-ca.pem` before starting Viewer. Where supported, Node's [system trust store](https://nodejs.org/api/tls.html#tlsgetcacertificatestype) is also used. Verification stays enabled. A certificate failure is reported as a non-retryable proxy error. Viewer never replays a sent model request after a disconnect.
 
 ## CLI options
 
@@ -140,6 +150,8 @@ codex-viewer --cd /path/to/project --port 3789 --proxy-port 0
 | `--codex-bin` | Executable `CODEX_APP_RUNTIME_CLI_PATH`, then `codex` on `PATH` | Codex executable |
 | `--proxy-port` | `0` | Pick a free local proxy port |
 | `--max-events` | `3000` | Soft event budget |
+| `--max-capture-mb` | `256` | Hard retained event limit in MiB (1–384) |
+| `--response-timeout-ms` | `180000` | HTTP and pending Responses WebSocket inactivity timeout, not the lifetime of an idle connection |
 | `--proxy-max-body`, `--proxy-max-ws`, `--proxy-max-json` | `4194304` each | Capture and parse limits in bytes, not forwarding limits |
 | `--capture-file` | Project checkpoint | Custom checkpoint path |
 | `--no-persist-capture` | Off | Skip checkpoint reads and writes |

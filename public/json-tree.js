@@ -50,12 +50,14 @@ function renderJsonChildren(value, path, options) {
 // Closed branches are materialized on demand; copy/download use the untouched source value.
 export function mountJsonTree(container, value, { openPaths = null } = {}) {
   let generation = 0;
+  // A refresh does not materialize descendants of a manually closed branch.
+  const remembered = new Set(openPaths);
   if (openPaths) container.innerHTML = renderJsonTree(value, { openPaths });
   const load = (node) => {
     if (node.dataset.jsonLoaded === 'true') return;
     const path = JSON.parse(node.dataset.jsonPath);
     const childValue = jsonValueAtPath(value, path);
-    node.querySelector(':scope > .jt-children').innerHTML = renderJsonChildren(childValue, path, { openDepth: 0 });
+    node.querySelector(':scope > .jt-children').innerHTML = renderJsonChildren(childValue, path, { openPaths: remembered });
     node.dataset.jsonLoaded = 'true';
   };
   container.addEventListener('toggle', (event) => {
@@ -64,9 +66,17 @@ export function mountJsonTree(container, value, { openPaths = null } = {}) {
 
   const visibleClosedNodes = () => [...container.querySelectorAll('.jt-node:not([open])')].filter((node) => !node.parentElement.closest('.jt-node:not([open])'));
   return {
-    snapshot: () => new Set([...container.querySelectorAll('.jt-node[open]')].map((node) => node.dataset.jsonPath)),
+    snapshot() {
+      const paths = new Set(remembered);
+      for (const node of container.querySelectorAll('.jt-node')) {
+        if (node.open) paths.add(node.dataset.jsonPath);
+        else paths.delete(node.dataset.jsonPath);
+      }
+      return paths;
+    },
     collapseAll() {
       generation++;
+      remembered.clear();
       for (const node of container.querySelectorAll('.jt-node')) node.open = false;
     },
     expandLevel() {

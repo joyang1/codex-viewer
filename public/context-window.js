@@ -1,4 +1,6 @@
 import { contextComposition, CONTEXT_CATEGORIES } from './context-breakdown.js';
+import { matchesRequest, requestScope } from './context-chain.js';
+import { failedResponse, isSetup } from './context-selection.js';
 import { t } from './i18n.js';
 
 const valid = (value) => Number.isFinite(value) && value >= 0;
@@ -14,30 +16,42 @@ function cachedWindow(local) {
 
 export function contextWindowState(events, { threadId, runId, model, models = [] } = {}) {
   const native = events.findLast((event) => event.type === 'native.context' && threadId && event.payload?.thread_id === threadId && valid(event.payload?.used_tokens));
-  if (native) {
-    const data = native.payload;
-    return { used: data.used_tokens, limit: data.context_window, source: 'native', model: data.model || model, sourceEventId: native.id, timestamp: data.source_timestamp };
-  }
+  const nativeUsage = () => ({
+    used: native.payload.used_tokens, limit: native.payload.context_window, source: 'native',
+    model: native.payload.model || model, sourceEventId: native.id, timestamp: native.payload.source_timestamp
+  });
+  if (native && (runId == null || native.runId == null || native.runId === runId)) return nativeUsage();
+  const inScope = requestScope(events, threadId, runId);
   const requests = new Map();
-  const candidates = [];
-  for (const event of events) {
+  const owners = new Map();
+  let last;
+  for (const [index, event] of events.entries()) {
     if (runId == null || event.runId !== runId) continue;
-    const key = event.payload?.transport_request_id || 'unknown';
+    const p = event.payload;
+    const key = p?.transport_request_id || event.request_id || p?.connection_id || event.connection_id;
     if (event.type === 'model.request') {
-      const native = event.payload?.request_body?.client_metadata?.thread_id;
-      if (threadId && native && native !== threadId) requests.delete(key);
-      else requests.set(key, event);
+      requests.set(key, { event, index, inScope: inScope(event) });
+      continue;
     }
-    if (event.type !== 'model.response.completed') continue;
-    const request = requests.get(key);
-    if (!request || request.payload?.request_body?.generate === false || request.payload?.request_phase === 'setup') continue;
-    const usage = event.payload?.response?.usage || event.payload?.usage || event.usage;
-    const used = valid(usage?.total_tokens) ? usage.total_tokens
-      : valid(usage?.input_tokens) && valid(usage?.output_tokens) ? usage.input_tokens + usage.output_tokens : null;
+    if (!event.type?.startsWith('model.')) continue;
+    const id = p?.response_id || p?.response?.id;
+    const identity = id && JSON.stringify([key, id]);
+    const owner = identity && owners.get(identity);
+    const request = owner && matchesRequest(owner.event, event) ? owner : requests.get(key);
+    if (!request || !matchesRequest(request.event, event)) continue;
+    if (identity && request !== owner) owners.set(identity, request);
+    if (!request.inScope || event.type !== 'model.response.completed' || isSetup(request.event) || isSetup(event) || failedResponse(event)) continue;
+    // A delayed completion from an older exchange must not roll the meter back.
+    if (last && request.index < last.index) continue;
+    const usage = p?.response?.usage || p?.usage || event.usage;
+    const input = usage?.input_tokens ?? usage?.prompt_tokens;
+    const output = usage?.output_tokens ?? usage?.completion_tokens;
+    const sum = valid(input) && valid(output) ? input + output : null;
+    const used = valid(usage?.total_tokens) && (usage.total_tokens || !sum) ? usage.total_tokens : sum;
     if (used == null) continue;
-    candidates.push({ used, event, model: request.payload?.request_body?.model || event.payload?.response?.model });
+    last = { used, event, index: request.index, model: request.event.payload?.request_body?.model || p?.response?.model };
   }
-  const last = candidates.at(-1);
+  if (!last && native && (!model || native.payload.model === model)) return nativeUsage();
   const actualModel = last?.model || model;
   const local = models.find((item) => item.value === actualModel);
   return { used: last?.used ?? null, ...cachedWindow(local), source: last ? 'response' : 'unknown', model: actualModel, sourceEventId: last?.event.id || null, timestamp: last?.event.timestamp || null };
@@ -70,8 +84,8 @@ export function mountContextWindow(container) {
   let latest = { source: 'unknown' };
   let observation = { events: [] };
   let cache;
-  function renderComposition() {
-    if (!root.open && !cache) return;
+  function renderComposition(force = false) {
+    if (!root.open && force !== true) return;
     const { events = [], threadId, runId } = observation;
     if (!cache || cache.events !== events || cache.length !== events.length || cache.last !== events.at(-1) || cache.threadId !== threadId || cache.runId !== runId) {
       cache = { events, length: events.length, last: events.at(-1), threadId, runId, value: contextComposition(events, { threadId, runId }) };
@@ -114,6 +128,9 @@ export function mountContextWindow(container) {
   document.addEventListener('pointerdown', event => { if (root.open && !root.contains(event.target)) close(); });
   document.addEventListener('focusin', event => { if (root.open && !root.contains(event.target)) close(); });
   root.addEventListener('keydown', event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(true); } });
-  document.addEventListener('codex-viewer:localechange', render);
+  document.addEventListener('codex-viewer:localechange', () => {
+    render();
+    if (cache && !root.open) renderComposition(true);
+  });
   return { update(data, options = {}) { latest = data; observation = options; render(); } };
 }

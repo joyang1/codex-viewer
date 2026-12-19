@@ -63,7 +63,7 @@
       <p id="captureNotice" class="capture-notice" role="status" hidden></p>
 
       <section id="runAlert" class="run-alert" role="alert" hidden>
-        <div><strong data-i18n="run.failed">本次请求失败</strong><p id="runAlertMessage"></p><p id="runAlertHint"></p></div>
+        <div><strong data-i18n="run.failed">本次请求失败</strong><details class="run-diagnostic"><summary data-i18n="run.details">错误详情</summary><pre id="runAlertMessage"></pre><button type="button" data-copy-error data-i18n="run.copy">复制错误</button><p id="runAlertHint"></p></details></div>
         <button id="fixRunModel" type="button" class="ghost" data-i18n="run.adjustModel">调整模型</button>
       </section>
       <section class="app-shell">
@@ -236,8 +236,12 @@
             <details class="trace-statistics"><summary data-i18n="trace.statistics">捕获统计 <span data-i18n="trace.statisticsHint">跨轮事件、工具调用与 token 用量</span></summary><section class="stats-strip">
               <div class="stat-cell" data-i18n="trace.eventCount">事件 <strong id="statEvents">0</strong></div>
               <div class="stat-cell" data-i18n="trace.requestCount">请求 <strong id="statRequests">0</strong></div>
+              <div class="stat-cell" data-i18n="trace.prewarm">预热 <strong id="statPrewarm">0</strong></div>
+              <div class="stat-cell" data-i18n="trace.retries">明确重试 <strong id="statRetries">0</strong></div>
+              <div class="stat-cell" data-i18n="trace.reconnects">握手重连 <strong id="statReconnects">0</strong></div>
               <div class="stat-cell" data-i18n="trace.responseCount">响应 <strong id="statResponses">0</strong></div>
-              <div class="stat-cell" data-i18n="trace.toolCount">工具调用 <strong id="statTools">0</strong></div>
+              <div class="stat-cell" data-i18n="trace.toolCount">模型工具调用 <strong id="statTools">0</strong></div>
+              <div class="stat-cell" data-i18n="trace.executionCount">CLI 执行项 <strong id="statExecutions">0</strong></div>
               <div class="stat-cell" data-i18n="trace.errorCount">错误 <strong id="statErrors">0</strong></div>
               <div class="stat-cell" data-i18n="trace.networkCount">网络事件 <strong id="statNetwork">0</strong></div>
               <div class="stat-cell" data-i18n="trace.inputTokens">输入 token <strong id="statInputTokens">0</strong></div>

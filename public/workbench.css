@@ -101,6 +101,15 @@ body[data-app-tab] .workspace-nav { border-bottom-color: var(--wb-line); }
 .workspace-more button { text-align: left; }
 .app-shell { grid-row: 2; margin-top: 0 !important; }
 .run-alert { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 12px 24px; border-bottom: 1px solid var(--wb-line); background: var(--wb-soft); color: var(--wb-text); }
+.run-alert { max-height: 28vh; overflow: auto; }
+.run-alert > div { min-width: 0; }
+.run-diagnostic summary { cursor: pointer; font-size: 13px; margin: 4px 0; color:var(--wb-text); }
+.run-diagnostic pre { font-size:12px; white-space: pre-wrap; overflow-wrap:anywhere; max-height: 18vh; overflow:auto; color:var(--wb-text); background:var(--wb-panel); padding:10px; }
+.run-diagnostic button { margin-bottom:6px; }
+#composerFeedbackMessage { max-height:12vh; overflow:auto; overflow-wrap:anywhere; }
+#eventList .event-viewport { display:block; position:relative; flex:none; overflow-anchor:none; }
+#eventList .event-viewport > ul { list-style:none; margin:0; padding:0; position:absolute; inset:0 0 auto; }
+#eventList .event-viewport .event-item { box-sizing:border-box; height:100px; overflow:hidden; margin:0 0 4px; }
 .run-alert[hidden] { display: none; }
 .run-alert p { font-size: 12px; line-height: 1.6; margin: 5px 0 0; overflow-wrap: anywhere; }
 .run-alert #runAlertHint { color: var(--wb-muted); }

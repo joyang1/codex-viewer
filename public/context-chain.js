@@ -1,3 +1,5 @@
+import { isSetup } from './context-selection.js';
+
 // Protocol reference: Codex rust-v0.169.1 client.rs::get_incremental_items/map_response_events.
 // This is captured evidence, not a reconstruction of hidden server state.
 const list = (value) => Array.isArray(value) ? value : value == null ? [] : [value];
@@ -6,14 +8,43 @@ export const isResult = (item) => /(?:call|tool).*(?:output|result)/.test(item?.
 export const callKey = (item) => item?.call_id || item?.tool_call_id || null;
 
 export function requestSessionId(event) {
-  const value = event?.payload?.request_body?.client_metadata?.thread_id;
+  const value = event?.payload?.request_body?.client_metadata?.thread_id || event?.payload?.thread_id ||
+    event?.thread_id || event?.body_json?.client_metadata?.thread_id;
   return typeof value === 'string' && value ? value : null;
 }
 
+export function requestScope(events, threadId, runId) {
+  // Run 0 is shared by external clients. A mixed run is not a thread identity either.
+  const allowRun = runId != null && (!threadId || (runId !== 0 && !events.some(event =>
+    event.runId === runId && requestSessionId(event) && requestSessionId(event) !== threadId)));
+  return event => {
+    const id = requestSessionId(event);
+    return threadId && id ? id === threadId : allowRun && event.runId === runId;
+  };
+}
+
+export function matchesRequest(request, event) {
+  const thread = requestSessionId(event);
+  if (thread && thread !== requestSessionId(request)) return false;
+  if (isSetup(event) && !isSetup(request)) return false;
+  if (event.payload?.phase === 'generation' && isSetup(request)) return false;
+  const connection = event.payload?.connection_id || event.connection_id;
+  const owner = request.payload?.connection_id || request.connection_id;
+  if (connection && owner && connection !== owner) return false;
+  const turn = event.payload?.turn_id || event.turn_id;
+  const expected = request.payload?.request_body?.client_metadata?.turn_id || request.payload?.turn_id;
+  return !turn || !expected || turn === expected;
+}
+
 export function sameContextSession(left, right) {
+  if (left === right) return true;
   const a = requestSessionId(left);
   const b = requestSessionId(right);
-  return a || b ? Boolean(a && b && a === b) : left?.runId === right?.runId;
+  if (a || b) return Boolean(a && b && a === b);
+  if (left?.runId !== right?.runId) return false;
+  if (left?.runId) return true;
+  const socket = event => event?.payload?.connection_id || event?.connection_id || event?.payload?.transport_request_id || event?.request_id;
+  return Boolean(socket(left) && socket(left) === socket(right));
 }
 
 export function buildContextChain(events, selectedId) {
@@ -23,8 +54,9 @@ export function buildContextChain(events, selectedId) {
   const active = new Map();
   const responses = new Map();
   const responseOwners = new Map();
-  const responseKey = (record, id) => `${requestSessionId(record.event) ? `thread:${requestSessionId(record.event)}` : `run:${record.event.runId}`}:${id}`;
-  const streamKey = (event) => `${event.runId}:${event.payload?.transport_request_id || event.request_id || sources.get(event.payload?.source_event_id)?.request_id || 'unknown'}`;
+  const responseKey = (record, id) => JSON.stringify([requestSessionId(record.event) || record.event.runId, id]);
+  const streamKey = (event) => JSON.stringify([event.runId, event.payload?.transport_request_id || event.request_id ||
+    sources.get(event.payload?.source_event_id)?.request_id || event.payload?.connection_id || event.connection_id]);
   const truncated = (event) => event?.body_truncated || event?.body_json_truncated;
   for (const [index, event] of events.entries()) {
     if (event.type === 'model.request') {
@@ -52,7 +84,7 @@ export function buildContextChain(events, selectedId) {
           } else {
             record.parentId = parent.event.id;
             record.snapshotIssues.push(...parent.snapshotIssues);
-            record.linked = parent.linked.map(entry => ({ ...entry, origin: entry.origin === 'sent' ? 'history' : entry.origin }));
+            record.linked = parent.linked.map(entry => entry.origin === 'sent' ? { ...entry, origin: 'history' } : entry);
             parent.output.forEach((value, i) => record.linked.push({ value, requestId: parent.event.id, ...parent.outputSources[i], origin: 'response' }));
           }
         }
@@ -67,17 +99,24 @@ export function buildContextChain(events, selectedId) {
       continue;
     }
     const key = streamKey(event);
-    let record = active.get(key);
+    const record = active.get(key);
+    const id = event.payload?.response_id || event.payload?.response?.id;
+    const ownerKey = id && JSON.stringify([key, id]);
+    if (!record || !matchesRequest(record.event, event)) {
+      // Remember excluded frames too: a later untagged terminal on this socket
+      // must not be adopted by a different thread's newly active request.
+      if (ownerKey && !responseOwners.has(ownerKey)) responseOwners.set(ownerKey, null);
+      continue;
+    }
     if (event.type?.startsWith('network.') && (truncated(event) || event.body_decode_error)) {
       if ((event.direction === 'client_to_server' || event.type === 'network.request') && !event.body_json) active.delete(key);
-      else if (record && !record.response) record.issues.push(event.body_decode_error ? '响应解码失败，无法确认续接输入' : '响应捕获已截断，无法确认续接输入');
+      else if (!record.response) record.issues.push(event.body_decode_error ? '响应解码失败，无法确认续接输入' : '响应捕获已截断，无法确认续接输入');
     }
-    if (!record || !event.type?.startsWith('model.')) continue;
-    const id = event.payload?.response_id || event.payload?.response?.id;
-    const ownerKey = id ? `${key}:${id}` : null;
+    if (!event.type?.startsWith('model.')) continue;
     const knownOwner = ownerKey && responseOwners.get(ownerKey);
+    if (ownerKey && knownOwner === null && !requestSessionId(event)) continue;
     if (knownOwner && knownOwner !== record) {
-      if (event.type === 'model.response.completed') {
+      if (event.type === 'model.response.completed' && !record.responseId) {
         responses.set(responseKey(record, id), null);
         record.issues.push('重复 response_id，引用关系不确定');
       }

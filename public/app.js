@@ -1,14 +1,15 @@
 import { Terminal } from '/vendor/xterm/lib/xterm.mjs';
 import { FitAddon } from '/vendor/xterm-addon-fit/lib/addon-fit.mjs';
-import { matchesTrace, buildTraceExport } from './trace-tools.js';
+import { matchesTrace, buildTraceExport, retainedStats, traceBlob } from './trace-tools.js';
 import { inspectRequestContext } from './context-inspector.js';
+import { isSetup } from './context-selection.js';
 import { renderContextWorkbench, readableContextText } from './context-workbench.js';
 import { buildContextExport, buildContextAudit, formatContextJson } from './context-export.js';
 import { projectName, renderSessionNavigation, normalizeConversationTitle, conversationTurnTitle } from './session-navigation.js';
 import { renderRoleLabel, renderModelLabel } from './conversation-labels.js';
-import { runControlState } from './run-controls.js';
+import { runControlState, pendingSnapshot } from './run-controls.js';
 import { mountJsonTree } from './json-tree.js';
-import { capturedAssistantText } from './conversation-output.js';
+import { capturedAssistantMessages, capturedAssistantText } from './conversation-output.js';
 import { renderFileTree, fileTreeToggleState, fileTreeIcon } from './file-tree.js';
 import { createProjectPicker } from './project-picker.js';
 import { nativeThreadId, needsNativeSession, nativeTaskPayload } from './native-session.js';
@@ -19,7 +20,8 @@ import { contextWindowState, mountContextWindow } from './context-window.js';
 import { t, refresh as refreshUi } from './i18n.js';
 import { newConversationId, upgradeConversationStore, updateWorkspaceConversation, historyRecords, renderConversationHistory } from './conversation-history.js';
 import { retainCaptureEvent } from './capture-retention.js';
-import { conversationTraceEvents } from './conversation-trace.js';
+import { conversationTraceEvents, runTraceEvents, requestContextFor } from './conversation-trace.js';
+import { compactDiagnostic, createFrameBatch, latestFailure, virtualEvents } from './live-events.js';
 import { conversationFailure } from './conversation-outcome.js';
 
 const els = {
@@ -199,6 +201,7 @@ const state = {
   wsSeq: 0,
   wsPingTimer: null,
   wsPongTimer: null,
+  snapshotReady: false,
   terminal: null,
   fitAddon: null,
   reconnectTimer: null,
@@ -983,10 +986,11 @@ function serializeConversationTurn(turn, index = 0) {
   return {
     id: turn.id || `turn-${index + 1}`,
     run_id: Number.isFinite(turn.run_id) ? Number(turn.run_id) : null,
+    submission_id: turn.submission_id || null,
     model: String(turn.model || '').trim(),
     title: normalizeConversationTitle(turn.title),
     interrupted: Boolean(turn.interrupted),
-    failure: turn.failure && typeof turn.failure.message === 'string' ? { message: turn.failure.message.slice(-4096), exit_code: turn.failure.exit_code ?? null } : null,
+    failure: turn.failure && typeof turn.failure.message === 'string' ? { network:Boolean(turn.failure.network), message: turn.failure.message.slice(-4096), exit_code: turn.failure.exit_code ?? null } : null,
     user,
     assistant,
     attachments: persistedAttachments(turn.attachments),
@@ -1059,6 +1063,7 @@ function normalizePendingTurn(pending) {
     user: user || '',
     model: model || '',
     run_id,
+    submission_id: pending.submission_id || null,
     started_at: started_at || undefined,
     keep,
     olderTurnsCount,
@@ -1249,14 +1254,26 @@ let serverNativeSession = null;
 let contextPollPending = false;
 function renderContextWindow() {
   const conversation = state.conversation;
-  const windowData = contextWindowState(state.events, {
+  const events = conversationEvents();
+  const pending = conversation.pendingTurn;
+  if (pending?.run_id != null) {
+    const request = events.findLast(event => event.runId === pending.run_id &&
+      event.type === 'model.request' && !isSetup(event));
+    const model = request?.payload?.request_body?.model || request?.payload?.model;
+    if (typeof model === 'string' && model && model !== pending.model) {
+      pending.model = model;
+      const label = els.conversationThread.querySelector('.role-pending .conversation-bubble-meta');
+      if (label) label.innerHTML = renderRoleLabel('assistant', model);
+    }
+  }
+  const windowData = contextWindowState(events, {
     threadId: nativeThreadId(conversation),
     runId: conversation.pendingTurn?.run_id || conversation.turns.at(-1)?.run_id,
     model: conversation.pendingTurn?.model || conversation.turns.at(-1)?.model || els.model.value || state.systemDefaults?.model,
     models: modelOptions
   });
   if (windowData.model) windowData.modelLabel = modelDisplayName(windowData.model);
-  contextWindow.update(windowData, { events: state.events, threadId: nativeThreadId(conversation), runId: conversation.pendingTurn?.run_id || conversation.turns.at(-1)?.run_id });
+  contextWindow.update(windowData, { events, threadId: nativeThreadId(conversation), runId: conversation.pendingTurn?.run_id || conversation.turns.at(-1)?.run_id });
   refreshUi(document.querySelector('#contextWindow'));
 }
 async function refreshNativeContext() {
@@ -1394,9 +1411,15 @@ function renderConversationStatus() {
 }
 
 function traceEvents() {
-  if (state.traceScope === 'all') return state.events;
+  return state.traceScope === 'all' ? state.events : conversationEvents();
+}
+
+// The inspector's "all captures" filter must never broaden a conversation's evidence.
+function conversationEvents() {
   const conversation = state.conversation;
-  const key = JSON.stringify([conversation.viewer_session_id, nativeThreadId(conversation), conversation.turns.map(turn => turn.run_id), conversation.pendingTurn?.run_id]);
+  const key = JSON.stringify([conversation.viewer_session_id, nativeThreadId(conversation),
+    conversation.turns.map(turn => [turn.run_id, turn.submission_id]),
+    conversation.pendingTurn?.run_id, conversation.pendingTurn?.submission_id]);
   const cache = state.traceCache;
   if (cache?.events === state.events && cache.length === state.events.length && cache.last === state.events.at(-1) && cache.key === key) return cache.value;
   const value = conversationTraceEvents(state.events, conversation);
@@ -1609,6 +1632,7 @@ function renderConversationThread() {
   }
 
   const blocks = [];
+  const evidence = conversationEvents();
 
   if (compactedSummary) {
     blocks.push(`
@@ -1628,7 +1652,8 @@ function renderConversationThread() {
     const turnLabel = t('session.turn', { count: index + 1 });
     const modelLabel = String(turn?.model || '').trim();
     const assistantText = String(turn?.assistant || '').trim();
-    const failure = turn.failure || conversationFailure(state.events, turn.run_id);
+    const failure = turn.interrupted ? null : turn.failure || conversationFailure(evidence, turn.run_id);
+    const diagnostic = compactDiagnostic(failure?.message);
     blocks.push(`
       <article class="conversation-turn" data-turn-index="${index + 1}">
         <div class="conversation-turn-head">
@@ -1642,7 +1667,7 @@ function renderConversationThread() {
             ${renderSentAttachments(turn.attachments)}
           </div>
         </div>
-        <div data-tool-activity-run="${escapeHtml(turn.run_id)}">${renderToolActivity(state.events, turn.run_id)}</div>
+        <div data-tool-activity-run="${escapeHtml(turn.run_id)}">${renderToolActivity(evidence, turn.run_id)}</div>
         ${
           assistantText || turn.interrupted
             ? `
@@ -1656,7 +1681,7 @@ function renderConversationThread() {
               `
             : ''
         }
-        ${failure || (!assistantText && !turn.interrupted) ? `<section class="conversation-failure" role="status"><strong>${t(failure ? 'session.failed' : 'session.noReply')}</strong><p>${failure ? escapeHtml(failure.message) : t('session.noReplyHint')}</p><button type="button" data-restore-turn="${index}">${t('session.restoreInput')}</button></section>` : ''}
+        ${failure || (!assistantText && !turn.interrupted) ? `<section class="conversation-failure" role="status"><strong>${t(failure?.network ? 'run.network' : failure ? 'session.failed' : 'session.noReply')}</strong><p>${failure ? escapeHtml(diagnostic.summary) : t('session.noReplyHint')}</p>${failure ? `<details class="run-diagnostic"><summary>${t('run.details')}</summary><pre>${escapeHtml(diagnostic.detail)}</pre><button type="button" data-copy-error>${t('run.copy')}</button></details>` : ''}<button type="button" data-restore-turn="${index}">${t('session.restoreInput')}</button></section>` : ''}
       </article>
     `);
   }
@@ -1681,7 +1706,7 @@ function renderConversationThread() {
       return;
     }
 
-    const pendingText = pendingTurn.run_id ? capturedAssistantText(state.events, pendingTurn.run_id) : '';
+    const pendingText = pendingTurn.run_id ? capturedAssistantText(evidence, pendingTurn.run_id) : '';
     blocks.push(`
       <article class="conversation-turn pending">
         <div class="conversation-turn-head">
@@ -1700,7 +1725,7 @@ function renderConversationThread() {
             <div class="conversation-bubble-text${pendingText ? '' : ' conversation-bubble-placeholder'}">${pendingText ? renderMarkdownHtml(pendingText) : t('session.waiting')}</div>
           </div>
         </div>
-        <div data-tool-activity-run="${escapeHtml(pendingTurn.run_id)}">${renderToolActivity(state.events, pendingTurn.run_id)}</div>
+        <div data-tool-activity-run="${escapeHtml(pendingTurn.run_id)}">${renderToolActivity(evidence, pendingTurn.run_id)}</div>
       </article>
     `);
   }
@@ -1717,7 +1742,7 @@ function updatePendingReply() {
     const pending = state.conversation.pendingTurn;
     const target = els.conversationThread.querySelector('.role-pending .conversation-bubble-text');
     if (!target || !pending?.run_id) return;
-    const text = capturedAssistantText(state.events, pending.run_id);
+    const text = capturedAssistantText(conversationEvents(), pending.run_id);
     if (!text) return;
     const follow = els.conversationThread.scrollTop + els.conversationThread.clientHeight >= els.conversationThread.scrollHeight - 60;
     target.classList.remove('conversation-bubble-placeholder');
@@ -1727,12 +1752,13 @@ function updatePendingReply() {
 }
 
 function updateToolActivity(runId) {
+  const evidence = conversationEvents();
   for (const container of els.conversationThread.querySelectorAll('[data-tool-activity-run]')) {
     if (container.dataset.toolActivityRun !== String(runId)) continue;
     const states = new Map([...container.querySelectorAll('[data-tool-detail]')].map((node) => [node.dataset.toolDetail, node.open]));
     const scroll = els.conversationThread.scrollTop;
     const follow = scroll + els.conversationThread.clientHeight >= els.conversationThread.scrollHeight - 60;
-    container.innerHTML = renderToolActivity(state.events, runId);
+    container.innerHTML = renderToolActivity(evidence, runId);
     refreshUi(container);
     for (const node of container.querySelectorAll('[data-tool-detail]')) if (states.has(node.dataset.toolDetail)) node.open = states.get(node.dataset.toolDetail);
     if (follow) scrollConversationThreadToBottom();
@@ -1768,40 +1794,18 @@ function applyModelSelection(value) {
   return normalized;
 }
 
-function extractLatestAssistantText(runId) {
-  const runEvents = state.events
-    .filter((entry) => entry.runId === runId)
-    .slice()
-    .sort((left, right) => Number(left.seq || 0) - Number(right.seq || 0));
-  if (!runEvents.length) {
-    return '';
-  }
-  const rounds = buildResponseFlow(runEvents[runEvents.length - 1]);
-  const latest = rounds
-    .filter((round) => round.response?.tone !== 'error' && !round.response?.errorEvent)
-    .map((round) => round.response?.texts?.join('\n\n').trim() || '')
-    .filter(Boolean)
-    .at(-1);
-  return latest || '';
-}
-
 function extractLatestTurnArtifacts(runId) {
-  const runEvents = state.events
-    .filter((entry) => entry.runId === runId)
-    .slice()
-    .sort((left, right) => Number(left.seq || 0) - Number(right.seq || 0));
-  if (!runEvents.length) {
-    return { assistant: '', tools: [] };
-  }
-
-  const rounds = buildResponseFlow(runEvents[runEvents.length - 1]);
-  const latest = rounds.at(-1) || null;
-  if (!latest) {
-    return { assistant: '', tools: [] };
-  }
-
-  const assistant = latest.response?.tone === 'error' || latest.response?.errorEvent
-    ? '' : latest.response?.texts?.join('\n\n').trim() || '';
+  const runEvents = conversationEvents().filter(entry => entry.runId === runId);
+  if (!runEvents.length) return { assistant: '', tools: [] };
+  const rounds = buildResponseFlow(runEvents.at(-1), runEvents);
+  const latest = rounds.at(-1);
+  // The CLI final answer takes precedence over commentary and duplicate wire snapshots.
+  const messages = runEvents.filter(entry => entry.type === 'item.completed' &&
+    entry.item?.type === 'agent_message' && entry.item?.phase !== 'commentary' && entry.item?.text?.trim?.());
+  const final = messages.findLast(entry => entry.item.phase === 'final_answer') || messages.at(-1);
+  const assistant = final?.item.text.trim() || capturedAssistantText(runEvents, runId) ||
+    rounds.findLast(round => !round.response?.errorEvent && round.response?.texts?.length)?.response.texts.join('\n\n').trim() || '';
+  if (!latest) return { assistant, tools: [] };
   const tools = Array.isArray(latest.tools)
     ? latest.tools
         .map((tool, index) => {
@@ -1840,15 +1844,16 @@ function finalizePendingConversationTurn(status = {}, options = {}) {
     return false;
   }
 
+  if (['stopped','interrupted'].includes(status.outcome)) pending.interrupted = true;
   const force = Boolean(options?.force);
   const terminal = isPendingTerminalState(status);
   const terminalState = String(status?.state || '').trim().toLowerCase() || 'stopped';
   if (!pending.run_id && !force && !terminal) return false;
 
   const artifacts = pending.run_id ? extractLatestTurnArtifacts(pending.run_id) : { assistant: '', tools: [] };
-  const partial = pending.interrupted && pending.run_id ? capturedAssistantText(state.events, pending.run_id) : '';
-  const assistant = partial || artifacts.assistant || (pending.run_id ? extractLatestAssistantText(pending.run_id) : '');
-  const failure = conversationFailure(state.events, pending.run_id, status);
+  const partial = pending.interrupted && pending.run_id ? capturedAssistantText(conversationEvents(), pending.run_id) : '';
+  const assistant = partial || artifacts.assistant;
+  const failure = conversationFailure(conversationEvents(), pending.run_id, status);
   if (pending.kind === 'compact') {
     if (assistant && !pending.interrupted && !terminal) {
       state.conversation.compacted_summary = assistant;
@@ -1873,6 +1878,7 @@ function finalizePendingConversationTurn(status = {}, options = {}) {
       {
         id: pending.run_id ? `turn-${pending.run_id}` : `turn-${Date.now()}`,
         run_id: pending.run_id,
+        submission_id: pending.submission_id || null,
         model: pending.model || String(els.model.value || '').trim() || String(state.systemDefaults?.model || ''),
         user: pending.user,
         attachments: pending.attachments || [],
@@ -1966,7 +1972,7 @@ function handleComposerSlashCommand(task) {
 function setNote(text, isError = false) {
   els.note.textContent = text;
   els.note.dataset.error = isError ? '1' : '0';
-  if (isError) composerFeedback.show(text);
+  if (isError) composerFeedback.show(compactDiagnostic(text).summary);
 }
 
 async function fetchJson(url, options = {}) {
@@ -2548,10 +2554,7 @@ function startWsHeartbeat() {
       return;
     }
 
-    send({ type: 'ping' });
-    if (state.wsPongTimer) {
-      clearTimeout(state.wsPongTimer);
-    }
+    if (state.wsPongTimer) return;
     state.wsPongTimer = setTimeout(() => {
       try {
         state.ws?.close();
@@ -2559,16 +2562,8 @@ function startWsHeartbeat() {
         // ignore
       }
     }, 15000);
+    send({type:'ping'});
   }, 10000);
-}
-
-async function describeSocketClose() {
-  try {
-    await fetchJson('/api/health');
-    return 'WebSocket disconnected, retrying... (HTTP server is still reachable)';
-  } catch {
-    return 'WebSocket disconnected, retrying...';
-  }
 }
 
 function setRunnerState(status) {
@@ -2578,15 +2573,15 @@ function setRunnerState(status) {
   if (runner !== 'running') state.stopPending = false;
   renderRunControls();
   const transport = status?.transport || '-';
-  els.stateBadge.textContent = `state: ${runner}`;
+  els.stateBadge.textContent = `state: ${status.outcome || runner}`;
   els.transportBadge.textContent = `transport: ${transport}`;
 }
 
 function renderRunControls() {
-  const control = runControlState({ ...state, connected: state.ws?.readyState === WebSocket.OPEN });
+  const control = runControlState({ ...state, connected: state.snapshotReady && state.ws?.readyState === WebSocket.OPEN });
   const { busy } = control;
   els.runTask.disabled = control.disabled;
-  els.start.disabled = busy;
+  els.start.disabled = busy || !state.snapshotReady;
   els.newSession.disabled = busy;
   els.stop.disabled = !busy || control.disabled;
   els.runTask.dataset.action = control.action;
@@ -2599,12 +2594,13 @@ function renderRunControls() {
 
 function stopCurrentRun() {
   if ((!state.startPending && state.runnerState !== 'running') || state.stopPending) return;
-  if (!send({ type: 'stop' })) {
+  const target = state.startPending ? { submission_id: state.submissionId } : { runId: state.activeRunId };
+  if (!send({ type: 'stop', ...target })) {
     setNote('连接已断开，恢复连接后可停止任务。', true);
     return;
   }
   state.stopPending = true;
-  if (state.conversation.pendingTurn) state.conversation.pendingTurn.interrupted = true;
+
   renderRunControls();
   renderConversationStatus();
   setNote('正在停止当前任务，已收到的内容会保留。');
@@ -2709,6 +2705,11 @@ function setAppTab(tab) {
     setModelPickerOpen(false);
   }
   renderAppTabState();
+  if (state.appTab === 'visualization') {
+    renderEventList();
+    renderEventDetail();
+  }
+  renderRunError();
   revealSelectedContextRequest();
 }
 
@@ -2746,6 +2747,8 @@ function setViewerTab(tab) {
   state.viewerTab = normalizeViewerTab(tab);
   if (state.viewerTab === 'request') setDetailTab('context');
   renderViewerTabState();
+  if (state.viewerTab === 'timeline') renderEventList();
+  if (state.viewerTab !== 'terminal') renderEventDetail();
   revealSelectedContextRequest();
 }
 
@@ -2794,14 +2797,15 @@ function renderStatus(status) {
   }
   switchConversationWorkspace({ cwd: currentWorkdir() || status?.cwd || '', force: false });
   setRunnerState(status);
-  const failedTurn = status.state === 'failed' && state.conversation.turns.find(turn => turn.run_id === state.activeRunId && !turn.failure);
+  const failedTurn = status.state === 'failed' && conversationEvents().some(e => e.runId === state.activeRunId && e.type === 'session.failed') &&
+    state.conversation.turns.find(turn => turn.run_id === state.activeRunId && !turn.failure);
   if (failedTurn) {
-    failedTurn.failure = conversationFailure(state.events, failedTurn.run_id, status);
+    failedTurn.failure = conversationFailure(conversationEvents(), failedTurn.run_id, status);
     renderConversationStatus();
   }
   renderTraceIdentity();
-  if (status?.state === 'failed' && status?.error) {
-    setNote(String(status.error), true);
+  if (status?.state === 'failed' && status?.error && !state.conversation.pendingTurn && !failedTurn) {
+    setNote(compactDiagnostic(status.error).summary);
   }
 }
 
@@ -2810,11 +2814,16 @@ function renderStats(stats) {
     ...ZERO_STATS,
     ...(stats || {})
   };
-  const data = state.stats;
+  if (state.traceScope !== 'all' && !document.querySelector('.trace-statistics').open) return;
+  const data = state.traceScope === 'all' ? state.stats : retainedStats(traceEvents());
   els.statEvents.textContent = formatNumber(data.event_count);
-  els.statRequests.textContent = formatNumber(data.request_count);
-  els.statResponses.textContent = formatNumber(data.response_count);
-  els.statTools.textContent = formatNumber(data.tool_call_count);
+  els.statRequests.textContent = formatNumber(data.generation_count ?? data.request_count);
+  els.statResponses.textContent = formatNumber(data.completion_count ?? data.response_count);
+  document.querySelector('#statPrewarm').textContent = formatNumber(data.prewarm_count || 0);
+  document.querySelector('#statRetries').textContent = formatNumber(data.retry_count || 0);
+  document.querySelector('#statReconnects').textContent = formatNumber(data.handshake_retry_count || 0);
+  els.statTools.textContent = formatNumber(data.model_tool_count ?? data.tool_call_count);
+  document.querySelector('#statExecutions').textContent = formatNumber(data.cli_execution_count || 0);
   els.statErrors.textContent = formatNumber(data.error_count);
   els.statNetwork.textContent = formatNumber(data.network_count);
   els.statInputTokens.textContent = formatNumber(data.input_tokens);
@@ -2926,6 +2935,9 @@ function shouldSurfaceEvent(event) {
 function latestSurfacedEvent(events) {
   const entries = Array.isArray(events) ? events : [];
   for (let index = entries.length - 1; index >= 0; index -= 1) {
+    // Socket lifecycle events belong to a connection, not a model exchange.
+    // Keep them selectable in Raw events without displacing the last request.
+    if (['network.ws.open','network.ws.close','network.ws.flush','network.ws.retry'].includes(entries[index]?.type)) continue;
     if (shouldSurfaceEvent(entries[index])) {
       return entries[index];
     }
@@ -3387,12 +3399,18 @@ function renderTimelineGroupSummary(group, visibleEvents) {
 }
 
 function renderEventList() {
-  els.eventList.innerHTML = '';
+  if (state.appTab !== 'visualization' || state.viewerTab !== 'timeline') return;
+  els.eventList.onscroll = null;
   const events = traceEvents();
   const matches = events.filter((event) => matchesTrace(event, state.search, state.filter));
   els.traceCount.textContent = `${matches.length} 匹配 / ${events.length} 已保留`;
   els.exportTrace.disabled = !events.length;
   els.exportFilteredTrace.disabled = !matches.length;
+  if (matches.length>180) {
+    const visible = matches.filter(eventMatchesFilter);
+    if (visible.length>180) return virtualEvents(els.eventList,visible,createEventListItem,state.selectedEventId,els.followEvents.checked);
+  }
+  els.eventList.innerHTML = '';
   const groups = buildTimelineGroups();
   const visibleGroups = groups
     .map((group) => ({
@@ -3625,28 +3643,11 @@ function renderInspectorMessages(messages) {
 }
 
 function runEventsFor(event) {
-  if (!event?.runId) {
-    return [];
-  }
-  return traceEvents()
-    .filter((entry) => entry.runId === event.runId)
-    .slice()
-    .sort((left, right) => Number(left.seq || 0) - Number(right.seq || 0));
+  return runTraceEvents(traceEvents(), event);
 }
 
 function findRunRequestContext(event) {
-  const runEvents = runEventsFor(event);
-  const modelRequests = runEvents.filter((entry) => entry.type === 'model.request');
-  return {
-    sessionRequest: runEvents.find((entry) => entry.type === 'session.request') || null,
-    modelRequest:
-      event?.type === 'model.request'
-        ? event
-        : modelRequests.at(-1) ||
-          runEvents.find((entry) => entry.type === 'network.request' && entry.message_body) ||
-          null,
-    modelRequests
-  };
+  return requestContextFor(traceEvents(), event);
 }
 
 function requestCard(label, value, tone = '') {
@@ -4047,48 +4048,6 @@ function extractReadableMessage(value) {
   return '';
 }
 
-function isGenericAssistantPlaceholder(text) {
-  const value = String(text || '').trim();
-  if (!value) {
-    return true;
-  }
-  return (
-    /^model response completed(?:\s*->.*)?$/i.test(value) ||
-    /^assistant message$/i.test(value) ||
-    /^agent message$/i.test(value) ||
-    /^model message$/i.test(value)
-  );
-}
-
-function extractAssistantEventText(entry) {
-  if (!entry || typeof entry !== 'object') {
-    return '';
-  }
-
-  const candidates = [
-    entry.payload?.text,
-    entry.item?.text,
-    entry.item?.content,
-    entry.item?.message,
-    entry.payload?.message,
-    entry.payload?.item,
-    entry.payload?.response?.message,
-    entry.payload?.response?.output,
-    entry.payload?.response?.content,
-    entry.payload?.response
-  ];
-
-  for (const candidate of candidates) {
-    const text = extractReadableMessage(candidate);
-    if (text && !isGenericAssistantPlaceholder(text)) {
-      return text;
-    }
-  }
-
-  const fallback = String(entry.summary || '').trim();
-  return isGenericAssistantPlaceholder(fallback) ? '' : fallback;
-}
-
 function prettyToolKind(value) {
   const text = String(value || '').trim();
   if (!text) {
@@ -4158,22 +4117,17 @@ function ensureFlowRound(rounds, currentRoundRef) {
   return round;
 }
 
-function appendUniqueText(list, value) {
-  const text = String(value || '').trim();
-  if (!text) {
-    return list;
+function flowResponse(round, event) {
+  if (!round.response || round.response.errorEvent) {
+    round.response = {
+      eventId: event.id, tone: 'response', texts: [], meta: [], messageEvents: [],
+      wireEvents: [], completedEvent: null, errorEvent: null
+    };
   }
-  if (!Array.isArray(list)) {
-    return [text];
-  }
-  if (list[list.length - 1] === text || list.includes(text)) {
-    return list;
-  }
-  return [...list, text];
+  return round.response;
 }
 
-function buildResponseFlow(event) {
-  const runEvents = runEventsFor(event);
+function buildResponseFlow(event, runEvents = runEventsFor(event)) {
   if (!runEvents.length) {
     return [];
   }
@@ -4185,7 +4139,7 @@ function buildResponseFlow(event) {
 
   for (const entry of runEvents) {
     if (entry.type === 'model.request') {
-      const phase = entry?.payload?.request_phase || (entry?.payload?.previous_response_id ? 'continuation' : 'initial');
+      const phase = isSetup(entry) ? 'setup' : entry.payload?.request_phase || (entry.payload?.previous_response_id ? 'continuation' : 'initial');
       const isContinuation = phase === 'continuation' || Boolean(entry?.payload?.previous_response_id);
       const currentIsSetupOnly =
         currentRoundRef.current &&
@@ -4227,51 +4181,14 @@ function buildResponseFlow(event) {
       continue;
     }
 
-    if (entry.type === 'model.response.message') {
+    if (entry.type === 'model.response.message' || (entry.category === 'response' && entry.item?.type === 'agent_message')) {
       const round = ensureFlowRound(rounds, currentRoundRef);
-      const text = extractAssistantEventText(entry);
-      const response = round.response || {
-        eventId: entry.id,
-        tone: 'response',
-        texts: [],
-        meta: [],
-        messageEvents: [],
-        completedEvent: null,
-        errorEvent: null
-      };
-      response.texts = appendUniqueText(response.texts, text);
-      response.meta = [
-        ...new Set([
-          ...(response.meta || []),
-          ...(entry.payload?.response_id ? [`response ${entry.payload.response_id}`] : [])
-        ])
-      ];
-      response.messageEvents = [...(response.messageEvents || []), entry];
-      round.response = response;
-      continue;
-    }
-
-    if (entry.category === 'response' && entry.item?.type === 'agent_message') {
-      const round = ensureFlowRound(rounds, currentRoundRef);
-      const text = extractAssistantEventText(entry);
-      const response = round.response || {
-        eventId: entry.id,
-        tone: 'response',
-        texts: [],
-        meta: [],
-        messageEvents: [],
-        completedEvent: null,
-        errorEvent: null
-      };
-      response.texts = appendUniqueText(response.texts, text);
-      response.meta = [
-        ...new Set([
-          ...(response.meta || []),
-          ...(entry.item?.status ? [`status ${entry.item.status}`] : [])
-        ])
-      ];
-      response.messageEvents = [...(response.messageEvents || []), entry];
-      round.response = response;
+      const response = flowResponse(round, entry);
+      if (entry.type === 'model.response.message') response.wireEvents.push(entry);
+      const tag = entry.payload?.response_id ? 'response ' + entry.payload.response_id
+        : entry.item?.status ? 'status ' + entry.item.status : '';
+      if (tag && !response.meta.includes(tag)) response.meta.push(tag);
+      response.messageEvents.push(entry);
       continue;
     }
 
@@ -4342,23 +4259,13 @@ function buildResponseFlow(event) {
 
     if (entry.type === 'model.response.completed') {
       const round = ensureFlowRound(rounds, currentRoundRef);
-      const response = round.response || {
-        eventId: entry.id,
-        tone: 'response',
-        texts: [],
-        meta: [],
-        messageEvents: [],
-        completedEvent: null,
-        errorEvent: null
-      };
+      const response = flowResponse(round, entry);
+      response.wireEvents.push(entry);
       const usageBits = [];
       if (entry.usage) {
         usageBits.push(`in ${formatNumber(entry.usage.input_tokens)}`);
         usageBits.push(`cached ${formatNumber(entry.usage.cached_input_tokens)}`);
         usageBits.push(`out ${formatNumber(entry.usage.output_tokens)}`);
-      }
-      if (!response.texts?.length) {
-        response.texts = appendUniqueText(response.texts, extractAssistantEventText(entry));
       }
       response.meta = [
         ...new Set([
@@ -4377,7 +4284,7 @@ function buildResponseFlow(event) {
       round.response = {
         eventId: entry.id,
         tone: 'error',
-        texts: appendUniqueText([], entry.summary || 'Model response error'),
+        texts: [entry.summary || 'Model response error'],
         meta: ['error'],
         messageEvents: [],
         completedEvent: null,
@@ -4386,7 +4293,102 @@ function buildResponseFlow(event) {
     }
   }
 
+  for (const { response } of rounds) {
+    if (!response?.wireEvents) continue;
+    // Part completions, full messages and the final snapshot can describe the same output.
+    response.texts = capturedAssistantMessages(response.wireEvents, event.runId);
+    for (const entry of response.messageEvents) {
+      if (entry.item?.type !== 'agent_message') continue;
+      const text = extractReadableMessage(entry.item);
+      if (text && !response.texts.some(value => value.trim() === text)) response.texts.push(text);
+    }
+  }
   return rounds.filter((round) => round.request || round.requests?.length || round.response || round.tools.length > 0);
+}
+
+// Protocol and response tabs use the same detail data, but render independently.
+function registerFlowDetails(round, requestPasses, detailLookup) {
+  requestPasses.forEach((requestPass, requestIndex) => {
+    const detailKey = `round-${round.index}-request-${requestIndex + 1}`;
+    detailLookup.set(detailKey, {
+      title: `request detail · round ${round.index} / pass ${requestIndex + 1}`,
+      meta: requestPass.summary || `request pass ${requestIndex + 1}`,
+      rootLabel: 'request_pass',
+      value: {
+        session_request: requestPass.sessionEvent,
+        model_request: requestPass.event,
+        request_body: requestPass.event?.payload?.request_body || null,
+        normalized_request: requestPass.event?.payload?.normalized_request || null,
+        normalized_messages: requestPass.event?.payload?.normalized_messages || [],
+        previous_response_id: requestPass.previousResponseId || null,
+        context_mode: requestPass.contextMode || null,
+        protocol_note: requestPass.protocolNote || null,
+        input_items: requestPass.inputItems || []
+      }
+    });
+  });
+  round.tools.forEach((tool, index) => {
+    const toolDetailKey = `round-${round.index}-tool-${index + 1}`;
+    const toolResultKey = `${toolDetailKey}-result`;
+    const toolStatus = computeToolStatus(tool);
+    const timing = computeToolTiming(tool);
+    detailLookup.set(toolDetailKey, {
+      title: `tool call detail · round ${round.index} / tool ${index + 1}`,
+      meta: tool.command || 'tool call',
+      rootLabel: 'tool_call',
+      get value() {
+        return {
+          kind: tool.kind || null,
+          status: tool.status || null,
+          command: tool.command || '',
+          summary: summarizeToolCallText(tool) || prettyToolKind(tool.kind || tool.itemType || 'tool'),
+          call_payload: toolCallPayload(tool),
+          started_at: timing.startedAt,
+          completed_at: timing.completedAt,
+          duration_ms: timing.durationMs,
+          call_event: tool.callEvent || null,
+          started_event: tool.startedEvent,
+          completed_event: tool.completedEvent
+        };
+      }
+    });
+    detailLookup.set(toolResultKey, {
+      title: `tool response · round ${round.index} / tool ${index + 1}`,
+      meta: tool.command || 'tool response',
+      rootLabel: 'tool_response',
+      get value() {
+        return {
+          kind: tool.kind || null,
+          status: tool.status || null,
+          command: tool.command || '',
+          response_text: summarizeToolResponseText(tool, toolStatus),
+          response_payload: toolResponsePayload(tool),
+          response_sections: buildToolResponseSections(toolResponsePayload(tool), toolStatus),
+          started_at: timing.startedAt,
+          completed_at: timing.completedAt,
+          duration_ms: timing.durationMs,
+          result_event: tool.resultEvent || tool.completedEvent || null,
+          completed_event: tool.completedEvent
+        };
+      }
+    });
+  });
+  const responseTone = round.response?.tone || 'response';
+  if (round.response || round.tools.length) {
+    detailLookup.set(`round-${round.index}-response`, {
+      title: `response detail · round ${round.index}`,
+      meta: responseTone === 'error' ? 'response error' : round.tools.length ? 'response chain' : 'final response',
+      rootLabel: 'response',
+      value: {
+        tone: responseTone,
+        tool_steps: round.tools || [],
+        texts: round.response?.texts || [],
+        message_events: round.response?.messageEvents || [],
+        completed_event: round.response?.completedEvent || null,
+        error_event: round.response?.errorEvent || null
+      }
+    });
+  }
 }
 
 function renderResponseFlow(event, detailLookup = new Map()) {
@@ -4405,6 +4407,7 @@ function renderResponseFlow(event, detailLookup = new Map()) {
     .map((round) => {
       const toolChainSummary = summarizeToolChain(round);
       const requestPasses = Array.isArray(round.requests) && round.requests.length ? round.requests : round.request ? [round.request] : [];
+      registerFlowDetails(round, requestPasses, detailLookup);
       const roundSummary = [
         requestPasses.length ? `${requestPasses.length} request pass(es)` : 'request missing',
         round.tools.length ? `${round.tools.length} tool step(s)` : 'no tools',
@@ -4435,22 +4438,6 @@ function renderResponseFlow(event, detailLookup = new Map()) {
                 ${requestPasses
                   .map((requestPass, requestIndex) => {
                     const detailKey = `round-${round.index}-request-${requestIndex + 1}`;
-                    detailLookup.set(detailKey, {
-                      title: `request detail · round ${round.index} / pass ${requestIndex + 1}`,
-                      meta: requestPass.summary || `request pass ${requestIndex + 1}`,
-                      rootLabel: 'request_pass',
-                      value: {
-                        session_request: requestPass.sessionEvent,
-                        model_request: requestPass.event,
-                        request_body: requestPass.event?.payload?.request_body || null,
-                        normalized_request: requestPass.event?.payload?.normalized_request || null,
-                        normalized_messages: requestPass.event?.payload?.normalized_messages || [],
-                        previous_response_id: requestPass.previousResponseId || null,
-                        context_mode: requestPass.contextMode || null,
-                        protocol_note: requestPass.protocolNote || null,
-                        input_items: requestPass.inputItems || []
-                      }
-                    });
                     return `
                       <article class="request-pass-card ${requestPass.phase === 'continuation' ? 'is-continuation' : 'is-initial'}">
                         <div class="request-pass-top">
@@ -4517,7 +4504,6 @@ function renderResponseFlow(event, detailLookup = new Map()) {
           const toolResultKey = `${toolDetailKey}-result`;
           const toolStatus = computeToolStatus(tool);
           const toolKind = prettyToolKind(tool.kind || tool.itemType || 'tool');
-          const callPayload = toolCallPayload(tool);
           const responsePayload = toolResponsePayload(tool);
           const responseSections = buildToolResponseSections(responsePayload, toolStatus);
           const callSummary = summarizeToolCallText(tool);
@@ -4528,42 +4514,6 @@ function renderResponseFlow(event, detailLookup = new Map()) {
                 .map((item) => `<span class="flow-chip chip-tool">${escapeHtml(item)}</span>`)
                 .join('')}</div>`
             : '';
-          detailLookup.set(toolDetailKey, {
-            title: `tool call detail · round ${round.index} / tool ${index + 1}`,
-            meta: tool.command || 'tool call',
-            rootLabel: 'tool_call',
-            value: {
-              kind: tool.kind || null,
-              status: tool.status || null,
-              command: tool.command || '',
-              summary: callSummary || toolKind,
-              call_payload: callPayload,
-              started_at: timing.startedAt,
-              completed_at: timing.completedAt,
-              duration_ms: timing.durationMs,
-              call_event: tool.callEvent || null,
-              started_event: tool.startedEvent,
-              completed_event: tool.completedEvent
-            }
-          });
-          detailLookup.set(toolResultKey, {
-            title: `tool response · round ${round.index} / tool ${index + 1}`,
-            meta: tool.command || 'tool response',
-            rootLabel: 'tool_response',
-            value: {
-              kind: tool.kind || null,
-              status: tool.status || null,
-              command: tool.command || '',
-              response_text: responseSummary,
-              response_payload: responsePayload,
-              response_sections: responseSections,
-              started_at: timing.startedAt,
-              completed_at: timing.completedAt,
-              duration_ms: timing.durationMs,
-              result_event: tool.resultEvent || tool.completedEvent || null,
-              completed_event: tool.completedEvent
-            }
-          });
           const responseSectionMarkup = responseSections.length
             ? `
                 <div class="tool-response-sections">
@@ -4721,22 +4671,6 @@ function renderResponseFlow(event, detailLookup = new Map()) {
               <div class="empty-hint">这一轮还没有最终 response。</div>
             </section>
           `;
-
-      if (hasResponseChain) {
-        detailLookup.set(`round-${round.index}-response`, {
-          title: `response detail · round ${round.index}`,
-          meta: responseTone === 'error' ? 'response error' : round.tools.length ? 'response chain' : 'final response',
-          rootLabel: 'response',
-          value: {
-            tone: responseTone,
-            tool_steps: round.tools || [],
-            texts: round.response?.texts || [],
-            message_events: round.response?.messageEvents || [],
-            completed_event: round.response?.completedEvent || null,
-            error_event: round.response?.errorEvent || null
-          }
-        });
-      }
 
       return `
         <details class="round-card" ${round.index === rounds.length ? 'open' : ''}>
@@ -4916,7 +4850,7 @@ function renderProtocolFinalResponseStep(roundIndex, round) {
   `;
 }
 
-function renderProtocolFlow(event) {
+function renderProtocolFlow(event, detailLookup) {
   if (!event) {
     els.protocolFlow.innerHTML = '<div class="empty-hint">当前还没有可展示的 protocol chain。</div>';
     return;
@@ -4931,6 +4865,7 @@ function renderProtocolFlow(event) {
   els.protocolFlow.innerHTML = rounds
     .map((round) => {
       const requestPasses = Array.isArray(round.requests) && round.requests.length ? round.requests : round.request ? [round.request] : [];
+      registerFlowDetails(round, requestPasses, detailLookup);
       const decoratedPasses = requestPasses.map((requestPass, index) => ({ requestPass, index: index + 1 }));
       const setupPasses = decoratedPasses.filter((entry) => entry.requestPass?.phase === 'setup');
       const initialPasses = decoratedPasses.filter(
@@ -5622,9 +5557,11 @@ function selectPayloadPreview(event) {
 }
 
 function renderEventDetail() {
+  if (state.appTab !== 'visualization' || state.viewerTab !== 'request') return;
   const events = traceEvents();
   if (!events.some(event => event.id === state.selectedEventId)) state.selectedEventId = latestSurfacedEvent(events)?.id || null;
-  renderContextInspector();
+  const tab = normalizeDetailTab(state.detailTab);
+  if (tab === 'context') return renderContextInspector();
   let picked = events.find((event) => event.id === state.selectedEventId) || null;
   if (!picked && events.length > 0) {
     picked = preferredInspectorFallbackEvent(events);
@@ -5648,24 +5585,31 @@ function renderEventDetail() {
     return;
   }
 
-  const view = describeEventView(picked);
-  const facts = buildInspectorFacts(picked);
-  const highlights = buildInspectorHighlights(picked, view);
-  const messages = buildInspectorMessages(picked);
-  const detailLookup = new Map();
-
-  els.eventHero.innerHTML = `
-    <div class="hero-kicker">${escapeHtml(view.badge || 'system')} · ${escapeHtml(view.kicker || 'event')}</div>
-    <div class="hero-title">${escapeHtml(view.title)}</div>
-    <div class="hero-sub">${escapeHtml(view.path ? `${view.path}\n${view.summary}` : view.summary)}</div>
-  `;
-  renderInspectorHighlights(highlights);
-  renderInspectorFacts(facts);
-  renderRequestOverview(picked, detailLookup);
-  renderResponseFlow(picked, detailLookup);
-  renderProtocolFlow(picked);
-  state.flowDetailLookup = detailLookup;
-  renderInspectorMessages(messages);
+  if (picked.deferred_body) {
+    loadRawEvent(picked).then(full=>{
+      if (state.selectedEventId!==full.id) return;
+      const index = state.events.indexOf(picked);
+      if (index < 0) return;
+      state.events[index]=full;
+      state.traceCache=null;
+      renderEventDetail();
+    }).catch(error=>setNote(error.message,true));
+  }
+  state.flowDetailLookup = new Map();
+  if (tab === 'request') return renderRequestOverview(picked, state.flowDetailLookup);
+  if (tab === 'response') return renderResponseFlow(picked, state.flowDetailLookup);
+  if (tab === 'protocol') return renderProtocolFlow(picked, state.flowDetailLookup);
+  if (tab === 'overview') {
+    const view = describeEventView(picked);
+    els.eventHero.innerHTML = `
+      <div class="hero-kicker">${escapeHtml(view.badge || 'system')} · ${escapeHtml(view.kicker || 'event')}</div>
+      <div class="hero-title">${escapeHtml(view.title)}</div>
+      <div class="hero-sub">${escapeHtml(view.path ? `${view.path}\n${view.summary}` : view.summary)}</div>
+    `;
+    renderInspectorHighlights(buildInspectorHighlights(picked, view));
+    renderInspectorFacts(buildInspectorFacts(picked));
+    return renderInspectorMessages(buildInspectorMessages(picked));
+  }
   renderJsonPreviewCard(els.eventHeaders, picked?.headers, {
     emptyText: 'No headers captured.',
     title: 'headers',
@@ -5775,14 +5719,16 @@ function setContextJsonMode(mode) {
 function setEvents(events) {
   state.events = Array.isArray(events) ? events.slice() : [];
   const scopedEvents = traceEvents();
+  renderStats(state.stats);
   renderContextWindow();
   // A restored conversation renders before the initial capture snapshot arrives.
   // Populate its tool panels once evidence is available, without moving scroll.
-  for (const runId of new Set(state.events.map((event) => event.runId))) updateToolActivity(runId);
+  for (const runId of new Set([...els.conversationThread.querySelectorAll('[data-tool-activity-run]')]
+    .map(node => Number(node.dataset.toolActivityRun)))) updateToolActivity(runId);
   renderRunError();
   state.timelineGroupsOpen = {};
   let selected = null;
-  if (!state.selectedEventId && scopedEvents.length > 0) {
+  if ((!state.selectedEventId || els.followEvents.checked) && scopedEvents.length > 0) {
     selected = latestSurfacedEvent(scopedEvents) || null;
     state.selectedEventId = selected?.id || null;
   } else if (state.selectedEventId) {
@@ -5799,35 +5745,59 @@ function setEvents(events) {
   renderEventDetail();
 }
 
-function appendEvent(event, evictedIds) {
-  if (!event || typeof event !== 'object') {
-    return;
-  }
-
-  const limit = Number(state.capture.max_events) || 3000;
-  if (Array.isArray(evictedIds)) {
-    state.events.push(event);
-    const removed = new Set(evictedIds);
-    state.events = state.events.filter((entry) => !removed.has(entry.id));
-  } else retainCaptureEvent(state.events, event, limit);
-  if (['native.context', 'model.response.completed', 'model.request'].includes(event.type)) renderContextWindow();
-
-  const nearBottom = els.eventList.scrollTop + els.eventList.clientHeight >= els.eventList.scrollHeight - 60;
-  let selected = null;
-  if (!state.selectedEventId || els.followEvents.checked) {
-    selected = traceEvents().includes(event) && shouldSurfaceEvent(event)
-      ? event
-      : latestSurfacedEvent(traceEvents()) || null;
-    state.selectedEventId = selected
-      ? selected.id
-      : state.selectedEventId;
-  }
-  renderEventList();
-  renderEventDetail();
-  if (nearBottom && els.followEvents.checked) {
-    els.eventList.scrollTop = els.eventList.scrollHeight;
-  }
+const rawLoads = new WeakMap();
+async function loadRawEvent(event) {
+  if (!event.deferred_body) return event;
+  if (rawLoads.has(event)) return rawLoads.get(event);
+  const request = fetchJson('/api/events/'+encodeURIComponent(event.id)).then(full=>{
+    if (full.id !== event.id || full.timestamp !== event.timestamp) throw new Error('Capture changed; refresh before exporting.');
+    return full;
+  }).finally(()=>rawLoads.delete(event));
+  rawLoads.set(event,request);
+  return request;
 }
+
+const liveBatch = createFrameBatch(messages=>{
+  const removed=new Set(), tools=new Set();
+  let updateWindow=false, reply=false, visible=false;
+  const pending=state.conversation.pendingTurn;
+  for (const {event,evicted_event_ids:ids} of messages) {
+    if (!event) continue;
+    if (Array.isArray(ids)) {
+      state.events.push(event);
+      for (const id of ids) removed.add(id);
+    } else retainCaptureEvent(state.events,event,state.capture.max_events);
+    const type=event.type;
+    visible ||= shouldSurfaceEvent(event);
+    updateWindow ||= ['native.context','model.response.completed','model.request'].includes(type);
+    if (type==='session.request' && pending?.submission_id && pending.submission_id===event.payload?.submission_id) pending.run_id=event.runId;
+    if (pending?.run_id===event.runId && pending) {
+      if (type === 'session.interrupted' || (type === 'session.stopped' && event.payload?.stopped)) pending.interrupted = true;
+      reply ||= ['model.response.delta', 'model.response.message', 'model.response.completed'].includes(type);
+    }
+    if (['item.started','item.updated','item.completed'].includes(type)) tools.add(event.runId);
+  }
+  if (removed.size) state.events=state.events.filter(e=>!removed.has(e.id));
+  const last=messages.at(-1);
+  renderStats(last.stats || state.stats);
+  if (last.capture) renderCaptureStatus(last.capture);
+  if (reply) updatePendingReply();
+  for (const run of tools) updateToolActivity(run);
+  if (updateWindow) renderContextWindow();
+  if (visible) {
+    if (!state.selectedEventId || els.followEvents.checked) state.selectedEventId=latestSurfacedEvent(traceEvents())?.id || null;
+    renderRunError();
+  }
+  if (state.appTab!=='visualization' || state.viewerTab==='terminal') return;
+  if (!visible && !state.search && state.filter==='all') return;
+  if (state.viewerTab==='timeline') {
+    const list=els.eventList;
+    const follow=els.followEvents.checked && list.scrollTop+list.clientHeight>=list.scrollHeight-60;
+    renderEventList();
+    if (follow) list.scrollTop=list.scrollHeight;
+  }
+  renderEventDetail();
+});
 
 function send(payload) {
   if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
@@ -5836,6 +5806,15 @@ function send(payload) {
   if (payload.type === 'start' && (state.startPending || state.runnerState === 'running')) {
     setNote('任务正在运行，请等待完成或点击停止。', true);
     return false;
+  }
+  if (['start','stop','input'].includes(payload.type) && !state.snapshotReady) return false;
+  if (['input', 'resize'].includes(payload.type)) {
+    if (state.startPending) payload.submission_id = state.submissionId;
+    else payload.runId = state.activeRunId;
+  }
+  if (payload.type==='start') {
+    state.submissionId = newConversationId();
+    payload.submission_id = state.submissionId;
   }
   state.ws.send(JSON.stringify(payload));
   if (payload.type === 'start') {
@@ -5859,6 +5838,8 @@ function acceptNativeSession(session) {
   if (!id || currentWorkspaceStorageKey(session.cwd) !== currentWorkspaceStorageKey()) return;
   const pending = state.conversation.pendingTurn;
   if (!pending || (pending.run_id && pending.run_id !== session.run_id)) return;
+  if (pending.submission_id && session.submission_id && pending.submission_id!==session.submission_id) return;
+  if (!pending.run_id && session.submission_id && session.submission_id===pending.submission_id) pending.run_id=session.run_id;
   if (nativeThreadId(state.conversation) && nativeThreadId(state.conversation) !== id) return;
   state.conversation.native_thread_id = id;
   renderConversationStatus();
@@ -5888,6 +5869,13 @@ function handleMessage(raw) {
     return;
   }
 
+  if (message.type==='codex.event') { liveBatch.enqueue(message); return; }
+  if (message.type==='snapshot.chunk') { snapshotChunks.push(...message.events); return; }
+  if (message.type==='snapshot') {
+    liveBatch.reset();
+    message.events=snapshotChunks.concat(message.events || []);
+    snapshotChunks=[];
+  } else if (['status','stopped','started','error','native.session'].includes(message.type)) liveBatch.flush();
   if (message.capture) renderCaptureStatus(message.capture);
   if (message.type === 'native.session') {
     acceptNativeSession(message.native_session);
@@ -5895,15 +5883,31 @@ function handleMessage(raw) {
   }
 
   if (message.type === 'snapshot') {
-    state.activeRunId = Number(message.runId || 0) || state.activeRunId;
+    if (reconnectAttempts) composerFeedback.clear();
+    state.snapshotReady=true;
+    const pending=state.conversation.pendingTurn;
+    const recovered=pendingSnapshot(pending,message);
+    if (recovered?.unconfirmed) {
+      state.conversation.pendingTurn=null;
+      renderConversationStatus();
+      setNote(t('run.unconfirmed'), true);
+    } else if (recovered) {
+      pending.run_id=recovered.runId;
+      if (!pending.accepted && recovered.runId != null && recovered.status.state !== 'failed') acceptSubmittedDraft();
+    }
+    reconnectAttempts=0;
+    state.activeRunId = Number(message.runId || 0);
     renderStatus(message.status || {});
     acceptNativeSession(message.native_session);
     renderStats(message.stats || {});
     renderProxy(message.proxy || {});
     renderSystemDefaults(message.defaults || null);
     setEvents(message.events || []);
-    if (message.status?.state !== 'running') {
-      finalizePendingConversationTurn(message.status || {}, { force: true });
+    if (recovered?.status && recovered.status.state !== 'running') {
+      finalizePendingConversationTurn(recovered.status, { force: true });
+    } else if (recovered?.status) {
+      renderConversationStatus();
+      updatePendingReply();
     }
     fitAndResize();
     return;
@@ -5916,7 +5920,8 @@ function handleMessage(raw) {
     renderStats(message.stats || {});
     renderProxy(message.proxy || {});
     renderSystemDefaults(message.defaults || null);
-    setEvents(message.events || []);
+    if (message.events) setEvents(message.events);
+    renderRunError();
     if (state.conversation.pendingTurn && !state.conversation.pendingTurn.run_id) {
       state.conversation.pendingTurn.run_id = state.activeRunId;
       renderConversationStatus();
@@ -5934,11 +5939,13 @@ function handleMessage(raw) {
   }
 
   if (message.type === 'status') {
+    if (message.runId && message.runId<state.activeRunId) return;
+    if (message.runId) state.activeRunId=message.runId;
     const wasStopping = state.stopPending;
     renderStatus(message.status || {});
-    if (message.status?.state !== 'running') {
+    if (message.status?.state !== 'running' && (!message.runId || state.conversation.pendingTurn?.run_id===message.runId)) {
       finalizePendingConversationTurn(message.status || {}, { force: true });
-      if (wasStopping) setNote('已停止生成，可以继续发送消息。');
+      if (wasStopping && message.status?.outcome === 'stopped') setNote('已停止生成，可以继续发送消息。');
     }
     return;
   }
@@ -5956,36 +5963,6 @@ function handleMessage(raw) {
     return;
   }
 
-  if (message.type === 'codex.event') {
-    const event = message.event || null;
-    appendEvent(event, message.evicted_event_ids);
-    if (event?.category === 'error') renderRunError();
-    renderStats(message.stats || {});
-    if (state.conversation.pendingTurn && !state.conversation.pendingTurn.run_id) {
-      const eventRunId = Number(event?.runId || event?.run_id || 0);
-      if (eventRunId > 0) {
-        state.conversation.pendingTurn.run_id = eventRunId;
-        renderConversationStatus();
-      }
-    }
-    const eventType = String(event?.type || '').trim().toLowerCase();
-    if (eventType === 'model.request' && state.conversation.pendingTurn?.run_id === event.runId) {
-      const model = String(event.payload?.request_body?.model || event.payload?.model || '').trim();
-      if (model && model !== state.conversation.pendingTurn.model) {
-        state.conversation.pendingTurn.model = model;
-        renderConversationStatus();
-      }
-    }
-    if (eventType === 'session.stopped' && event.payload?.stopped && state.conversation.pendingTurn) {
-      state.conversation.pendingTurn.interrupted = true;
-    }
-    if (eventType === 'model.response.delta' || eventType === 'model.response.message') updatePendingReply();
-    if (['item.started', 'item.updated', 'item.completed'].includes(eventType)) updateToolActivity(event.runId);
-    // A model response can be followed by tool execution and another model call.
-    // The terminal status, not an individual response, completes the conversation turn.
-    return;
-  }
-
   if (message.type === 'output') {
     const text = message.output?.data;
     if (typeof text === 'string' && text.length > 0) {
@@ -5995,6 +5972,12 @@ function handleMessage(raw) {
   }
 
   if (message.type === 'error') {
+    if (message.action) {
+      if (message.action === 'stop') state.stopPending = false;
+      renderRunControls();
+      if (message.action !== 'resize') setNote(String(message.message), true);
+      return;
+    }
     state.startPending = false;
     state.stopPending = false;
     renderRunControls();
@@ -6018,6 +6001,8 @@ function handleMessage(raw) {
   }
 }
 
+let snapshotChunks=[];
+let reconnectAttempts=0;
 function connectSocket() {
   if (state.ws) {
     const readyState = state.ws.readyState;
@@ -6029,7 +6014,11 @@ function connectSocket() {
   clearWsHeartbeat();
 
   const protocol = window.location.protocol === 'https:' ? 'wss' : 'ws';
-  const ws = new WebSocket(`${protocol}://${window.location.host}/ws/terminal`);
+  snapshotChunks=[];
+  state.snapshotReady=false;
+  renderRunControls();
+  const ws = new WebSocket(`${protocol}://${window.location.host}/ws/terminal?delivery=compact`);
+  const handshake=setTimeout(()=>{if (ws.readyState===WebSocket.CONNECTING) ws.close();},15000);
   state.ws = ws;
   const seq = state.wsSeq + 1;
   state.wsSeq = seq;
@@ -6042,28 +6031,34 @@ function connectSocket() {
       clearTimeout(state.reconnectTimer);
       state.reconnectTimer = null;
     }
+    clearTimeout(handshake);
     setSocketState(true);
     setNote('WebSocket connected');
     startWsHeartbeat();
   });
-  ws.addEventListener('message', handleMessage);
+  ws.addEventListener('message',event=>{
+    if (seq!==state.wsSeq || ws!==state.ws) return;
+    handleMessage(event);
+  });
   ws.addEventListener('close', async (event) => {
     if (seq !== state.wsSeq || ws !== state.ws) {
       return;
     }
+    clearTimeout(handshake);
     state.ws = null;
+    state.snapshotReady=false;
     clearWsHeartbeat();
     setSocketState(false);
     if (state.manualClose) {
       return;
     }
-    const detail = await describeSocketClose();
+    const detail = 'WebSocket disconnected, retrying...';
     const suffix = event?.code ? ` [code ${event.code}]` : '';
     setNote(`${detail}${suffix}`, true);
     if (state.reconnectTimer) {
       clearTimeout(state.reconnectTimer);
     }
-    state.reconnectTimer = setTimeout(connectSocket, 1200);
+    state.reconnectTimer = setTimeout(connectSocket, Math.min(15000,600*2**reconnectAttempts++));
   });
   ws.addEventListener('error', () => {
     if (seq !== state.wsSeq || ws !== state.ws) {
@@ -6107,6 +6102,7 @@ function startCommand() {
       return;
     }
     state.conversation.pendingTurn = {
+      submission_id: payload.submission_id,
       run_id: null,
       user: command,
       composer: 'command',
@@ -6173,6 +6169,7 @@ function runTask() {
   }
 
   state.conversation.pendingTurn = {
+    submission_id: payload.submission_id,
     run_id: null,
     user: task,
     model: model || String(state.systemDefaults?.model || ''),
@@ -6246,16 +6243,22 @@ function clearEvents() {
 }
 
 function renderRunError() {
-  const event = [...traceEvents()].reverse().find((entry) => entry.type === 'model.response.error' || entry.category === 'error');
-  els.runAlert.hidden = !event;
+  const event = latestFailure(state.appTab === 'input' ? conversationEvents() : traceEvents());
+  const recorded = event && state.conversation.turns.some(turn=>turn.run_id === event.runId && turn.failure);
+  els.runAlert.hidden = !event || (recorded && state.appTab==='input');
   if (!event) return;
   let error = event.payload?.error || event.payload || event;
   if (typeof error.message === 'string') {
     try { error = JSON.parse(error.message); } catch { /* Plain error text. */ }
   }
-  const detail = error.error || error;
-  els.runAlertMessage.textContent = detail.message || event.summary || '请求失败';
-  const modelError = detail.code === 'model_not_found';
+  const detail = error?.error ?? error;
+  const message = typeof detail === 'string' ? detail : detail?.message;
+  els.runAlertMessage.textContent = compactDiagnostic(message || event.summary || event.message || '请求失败').detail;
+  if (els.runAlert.dataset.event!==event.id) {
+    els.runAlert.dataset.event=event.id;
+    els.runAlert.querySelector('details').open=false;
+  }
+  const modelError = detail?.code === 'model_not_found';
   els.runAlertHint.textContent = modelError
     ? '当前上游拒绝了所选模型。若本地可用，请核对会话诊断中的 codexBin、登录方式与代理上游；不同运行环境的模型列表不一定互通。'
     : '可在请求追踪中选择错误事件，检查原始响应与终端输出。';
@@ -6263,6 +6266,15 @@ function renderRunError() {
 }
 
 function bindComposer() {
+  document.addEventListener('click',async event=>{
+    const button=event.target.closest('[data-copy-error]');
+    if (!button) return;
+    try {
+      await writeClipboardText(button.closest('details').querySelector('pre').textContent);
+      button.textContent=t('run.copied');
+    } catch { button.textContent=t('run.copyFailed'); }
+    setTimeout(()=>button.textContent=t('run.copy'),1800);
+  });
   document.querySelector('.composer-starters').addEventListener('click', event => {
     const starter = event.target.closest('[data-starter]');
     if (!starter || els.task.value || historyIsBusy()) return;
@@ -6448,6 +6460,7 @@ function bindDetailTabs() {
   for (const button of els.detailTabs || []) {
     button.addEventListener('click', () => {
       setDetailTab(button.dataset.detailTab || 'overview');
+      renderEventDetail();
       button.closest('details')?.removeAttribute('open');
     });
   }
@@ -6829,8 +6842,12 @@ function bootstrap() {
   });
   els.exportTrace.addEventListener('click', () => downloadTrace(false));
   els.exportFilteredTrace.addEventListener('click', () => downloadTrace(true));
+  document.querySelector('.trace-statistics').addEventListener('toggle', event => {
+    if (event.currentTarget.open) renderStats(state.stats);
+  });
   document.querySelector('#traceSessionScope').addEventListener('change', event => {
     state.traceScope = event.target.value === 'all' ? 'all' : 'conversation';
+    renderStats(state.stats);
     resetTraceSelection();
     renderTraceIdentity();
     renderEventList();
@@ -6842,13 +6859,16 @@ function bootstrap() {
   fetch('/api/status')
     .then((res) => res.json())
     .then((payload) => {
-      state.activeRunId = Number(payload.runId || 0) || 0;
-      renderStatus(payload.status || {});
-      acceptNativeSession(payload.native_session);
-      if (payload.capture) renderCaptureStatus(payload.capture);
-      renderStats(payload.stats || {});
-      renderProxy(payload.proxy || {});
-      renderSystemDefaults(payload.defaults || null);
+      // A slow bootstrap GET must not rewind newer WebSocket state.
+      if (!state.snapshotReady) {
+        state.activeRunId = Number(payload.runId || 0);
+        renderStatus(payload.status || {});
+        acceptNativeSession(payload.native_session);
+        if (payload.capture) renderCaptureStatus(payload.capture);
+        renderStats(payload.stats || {});
+        renderProxy(payload.proxy || {});
+        renderSystemDefaults(payload.defaults || null);
+      }
       return Promise.allSettled([
         refreshWorkspaceCheck({ silent: true, cwd: currentWorkdir() || payload.status?.cwd, autoMirror: false }),
         refreshWorkspaceTree({ silent: true })
@@ -6881,7 +6901,7 @@ function bootstrap() {
     }
     const target = event.target.closest('[data-open-tool-trace]');
     if (!target) return;
-    const request = state.events.findLast((entry) => entry.type === 'model.request' && String(entry.runId) === target.dataset.openToolTrace);
+    const request = conversationEvents().findLast((entry) => entry.type === 'model.request' && String(entry.runId) === target.dataset.openToolTrace);
     if (!request) { setNote('当前缓存中没有对应模型请求。', true); return; }
     state.selectedEventId = request.id;
     state.contextNode = 'harness';
@@ -6907,17 +6927,26 @@ function bootstrap() {
   });
 }
 
-function downloadTrace(filtered) {
-  const trace = buildTraceExport(traceEvents(), {
-    runId: state.traceScope === 'all' ? state.activeRunId : state.conversation.pendingTurn?.run_id || state.conversation.turns.at(-1)?.run_id || null,
-    stats: state.stats,
-    capture: state.capture,
-    query: state.search, category: state.filter, filtered
-  });
-  trace.conversation_scope = state.traceScope;
-  trace.viewer_session_id = state.traceScope === 'conversation' ? state.conversation.viewer_session_id : null;
-  trace.native_thread_id = state.traceScope === 'conversation' ? nativeThreadId(state.conversation) : null;
-  const url = URL.createObjectURL(new Blob([JSON.stringify(trace, null, 2)], { type: 'application/json' }));
+async function downloadTrace(filtered) {
+  liveBatch.flush();
+  const events=traceEvents().slice();
+  const scope=state.traceScope, session=state.conversation.viewer_session_id;
+  const options = {
+    runId: scope === 'all' ? state.activeRunId : state.conversation.pendingTurn?.run_id || state.conversation.turns.at(-1)?.run_id || null,
+    stats: scope === 'all' ? state.stats : retainedStats(events),
+    statsScope: scope === 'all' ? 'all-captured-runs' : 'retained-conversation',
+    capture: state.capture, query: state.search, category: state.filter, filtered
+  };
+  const trace = buildTraceExport(events, options);
+  trace.conversation_scope = scope;
+  trace.viewer_session_id = scope === 'conversation' ? session : null;
+  trace.native_thread_id = scope === 'conversation' ? nativeThreadId(state.conversation) : null;
+  let blob;
+  try {
+    blob = await traceBlob(trace, loadRawEvent);
+  } catch (error) { setNote(error.message,true); return; }
+  if (state.traceScope!==scope || state.conversation.viewer_session_id!==session) return;
+  const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
   anchor.href = url;
   const scopeName = state.traceScope === 'all' ? 'all-captures' : `conversation-${String(state.conversation.viewer_session_id).replace(/[^a-zA-Z0-9_-]/g, '_')}`;

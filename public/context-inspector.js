@@ -1,4 +1,5 @@
-import { buildContextChain, sameContextSession, requestSessionId } from './context-chain.js';
+import { buildContextChain, matchesRequest, sameContextSession, requestSessionId } from './context-chain.js';
+import { requestContextFor } from './conversation-trace.js';
 import { inspectHarnessEvidence } from './harness-evidence.js';
 import { describeRequestSequence } from './context-selection.js';
 import { measureContextRecord } from './context-metrics.js';
@@ -28,17 +29,24 @@ export function splitContextLayers(body, input, inputKey) {
     const spans = [];
     const tags = /<(skills_instructions|skill_instructions|available_skills|skill)(?:\s[^>]*)?>[\s\S]*?<\/\1>/gi;
     for (const match of text.matchAll(tags)) {
-      spans.push([match.index, match.index + match[0].length]);
-      skills.push({ source, start: match.index, end: match.index + match[0].length, detection: 'explicit-tag', text: match[0] });
+      spans.push({ start: match.index, end: match.index + match[0].length, detection: 'explicit-tag' });
     }
     const headings = /(?:^|\n)(#{1,6})[ \t]+(?:Skills|Available skills)[ \t]*\r?\n/gi;
     for (const match of text.matchAll(headings)) {
-      if (spans.some(([start, end]) => match.index >= start && match.index < end)) continue;
       const start = match.index + (match[0].startsWith('\n') ? 1 : 0);
+      if (spans.some(span => start >= span.start && start < span.end)) continue;
       const tail = text.slice(match.index + match[0].length);
       const next = new RegExp(`\\n#{1,${match[1].length}}[ \\t]+`).exec(tail);
       const end = next ? match.index + match[0].length + next.index : text.length;
-      skills.push({ source, start, end, detection: 'markdown-heading', text: text.slice(start, end) });
+      spans.push({ start, end, detection: 'markdown-heading' });
+    }
+    // A Skills heading may wrap an explicit tag, or the tag may wrap the heading.
+    // Index each range once, without changing the underlying message or its offsets.
+    let covered = 0;
+    for (const span of spans.sort((a, b) => a.start - b.start || b.end - a.end)) {
+      if (span.end <= covered) continue;
+      skills.push({ source, ...span, text: text.slice(span.start, span.end) });
+      covered = span.end;
     }
   }
   const toolIO = input.flatMap((item, index) => item?.role === 'tool' || /(?:call|tool).*(?:output|result)|^(?:function_call|tool_call|custom_tool_call)$/.test(item?.type || '')
@@ -70,17 +78,14 @@ export function inspectRequestContext(events, selectedId, { scope = 'sent' } = {
   const selected = events[selectedIndex];
   const allRequests = events.flatMap((event, index) => event.type === 'model.request' ? [{ event, index }] : []);
   const sources = new Map(events.map((event) => [event.id, event]));
-  const transport = (event) => event?.payload?.transport_request_id || event?.request_id || sources.get(event?.payload?.source_event_id)?.request_id;
-  const selectedTransport = transport(selected);
   // Raw request frames precede their derived model.request. Match their source
   // directly; for responses, use the connection, not the nearest global request.
-  const direct = allRequests.find(({ event }) => event.id === selectedId || (selectedId && event.payload?.source_event_id === selectedId));
+  const direct = allRequests.find(({ event }) => event === selected || (selectedId && event.payload?.source_event_id === selectedId &&
+    (!selected || ((selected.runId == null || selected.runId === event.runId) && matchesRequest(event, selected)))));
   if (!direct && (selected?.direction === 'client_to_server' || selected?.type === 'network.request') && (selected.body_truncated || selected.body_json_truncated || selected.body_decode_error)) return null;
-  const anchor = direct?.event || (selectedTransport
-    ? allRequests.findLast((entry) => entry.index <= selectedIndex && entry.event.runId === selected?.runId && transport(entry.event) === selectedTransport)?.event
-    : allRequests.findLast((entry) => !selected || (entry.index <= selectedIndex && entry.event.runId === selected.runId))?.event);
-  if (!anchor) return null;
-  const requests = allRequests.filter((entry) => !anchor || sameContextSession(entry.event, anchor));
+  const anchor = direct?.event || (selected ? requestContextFor(events, selected, sources).modelRequest : allRequests.at(-1)?.event);
+  if (anchor?.type !== 'model.request') return null;
+  const requests = allRequests.filter((entry) => sameContextSession(entry.event, anchor));
   const request = requests.find((entry) => entry.event.id === anchor.id);
   if (!request) return null;
   const position = requests.indexOf(request);
@@ -113,6 +118,7 @@ export function inspectRequestContext(events, selectedId, { scope = 'sent' } = {
   const origins = scope === 'linked' ? chain.linked : sentInput.map((value, index) => ({ value, source: `${inputKey}[${index}]`, requestId: request.event.id, origin: 'sent' }));
   const layers = splitContextLayers(body, input, inputKey);
   const definitions = collectToolDefinitions(body, input, inputKey);
+  const itemSizes = new Map();
   // Top-level declarations belong to this request, not to the response-ID history.
   // Historical declarations remain in the audit export, never counted as active.
   const locate = (entry) => {
@@ -123,7 +129,7 @@ export function inspectRequestContext(events, selectedId, { scope = 'sent' } = {
   return {
     nativeThreadId: requestSessionId(request.event),
     sequence: describeRequestSequence(requests.map(({ event }) => event), request.event.id),
-    requestMetrics: new Map(chain.records.map(record => [record.event.id, measureContextRecord(record)])),
+    requestMetrics: new Map(chain.records.map(record => [record.event.id, measureContextRecord(record, itemSizes)])),
     nativeTurnIds: [...new Set(requests.map(({ event }) => event.payload?.request_body?.client_metadata?.turn_id).filter(Boolean))],
     scope, chain, conversationRecords, sentInput, origins, legacyReplay,
     harness: inspectHarnessEvidence(events, request.event.runId),

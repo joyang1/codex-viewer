@@ -287,7 +287,7 @@ export function extractUsage(bodyJson) {
   return {
     input_tokens: toNumber(usage.input_tokens || usage.prompt_tokens),
     cached_input_tokens: toNumber(
-      usage.cached_input_tokens || usage.cache_read_input_tokens || usage.prompt_tokens_details?.cached_tokens
+      usage.cached_input_tokens || usage.cache_read_input_tokens || usage.input_tokens_details?.cached_tokens || usage.prompt_tokens_details?.cached_tokens
     ),
     output_tokens: toNumber(usage.output_tokens || usage.completion_tokens),
     total_tokens: toNumber(usage.total_tokens)
