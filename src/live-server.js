@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
 import { WebSocketServer, WebSocket } from 'ws';
 import { isLikelyTaskText } from './live/command.js';
 import { TerminalSession, inspectWorkspace, mirrorWorkspace } from './live/terminal-session.js';
@@ -26,6 +27,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const projectRoot = path.resolve(__dirname, '..');
 const publicDir = path.resolve(projectRoot, 'public');
+const require = createRequire(import.meta.url);
 const defaultCodexHome = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
 const defaultCodexConfigPath = path.join(defaultCodexHome, 'config.toml');
 
@@ -691,7 +693,7 @@ export async function startServer({ host = '127.0.0.1', port = 3789, options = {
   app.get('/api/proxy/connection', (_req, res) => {
     res.json({
       base_url: proxyStatus.base_url || null,
-      command: proxyStatus.enabled && !systemDefaults.custom_inference ? injectCodexBaseUrl(shellArg(codexBin),proxyStatus.base_url+'/_cv/0',{inferenceOnly:true}) : null,
+      command: proxyStatus.enabled && !systemDefaults.custom_inference ? injectCodexBaseUrl(shellArg(codexBin),proxyStatus.base_url+'/_cv/0',{inferenceOnly:true, codexBin}) : null,
       capture: captureStatus()
     });
   });
@@ -815,8 +817,9 @@ export async function startServer({ host = '127.0.0.1', port = 3789, options = {
     });
   });
 
-  app.use('/vendor/xterm', express.static(path.resolve(projectRoot, 'node_modules', '@xterm', 'xterm')));
-  app.use('/vendor/xterm-addon-fit', express.static(path.resolve(projectRoot, 'node_modules', '@xterm', 'addon-fit')));
+  // npm exec and local installs can hoist @xterm beside the viewer package.
+  app.use('/vendor/xterm', express.static(path.dirname(require.resolve('@xterm/xterm/package.json'))));
+  app.use('/vendor/xterm-addon-fit', express.static(path.dirname(require.resolve('@xterm/addon-fit/package.json'))));
 
   app.use(express.static(publicDir));
 
@@ -890,7 +893,7 @@ export async function startServer({ host = '127.0.0.1', port = 3789, options = {
           const resolvedModel = resolveRequestedModel(message.model, systemDefaults.model);
           // With no explicit override, let Codex resolve its own live configuration.
           const inferenceUrl = proxyStatus.enabled ? proxyStatus.base_url+'/_cv/'+runId : null;
-          const command = systemDefaults.custom_inference ? rawCommand : injectCodexBaseUrl(rawCommand,inferenceUrl,{inferenceOnly:true});
+          const command = systemDefaults.custom_inference ? rawCommand : injectCodexBaseUrl(rawCommand,inferenceUrl,{inferenceOnly:true, codexBin});
           const closeStdin = shouldCloseStdin(message, command);
           const extraEnv = buildProxyEnv(proxyStatus);
           const requestedCwd = message.cwd ? String(message.cwd) : undefined;

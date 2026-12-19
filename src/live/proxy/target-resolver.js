@@ -85,7 +85,7 @@ function normalizeCommandToken(token) {
  * @param {string} baseUrl
  * @returns {string}
  */
-export function injectCodexBaseUrl(command, baseUrl, { inferenceOnly = false } = {}) {
+export function injectCodexBaseUrl(command, baseUrl, { inferenceOnly = false, codexBin = 'codex' } = {}) {
   const source = String(command || '');
   const trimmed = source.trim();
   if (!trimmed || !baseUrl) {
@@ -106,9 +106,10 @@ export function injectCodexBaseUrl(command, baseUrl, { inferenceOnly = false } =
 
   const firstToken = match[1];
   const rest = String(match[2] || '');
-  const normalized = normalizeCommandToken(firstToken).split('/').pop();
+  const executable = normalizeCommandToken(firstToken);
+  const normalized = executable.split(/[\\/]/).pop();
 
-  if (normalized !== 'codex') {
+  if (executable !== codexBin && !/^codex(?:\.exe|\.cmd)?$/i.test(normalized)) {
     return source;
   }
 

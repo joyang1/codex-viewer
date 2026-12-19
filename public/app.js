@@ -20,7 +20,7 @@ import { contextWindowState, mountContextWindow } from './context-window.js';
 import { t, refresh as refreshUi } from './i18n.js';
 import { newConversationId, upgradeConversationStore, updateWorkspaceConversation, historyRecords, renderConversationHistory } from './conversation-history.js';
 import { retainCaptureEvent } from './capture-retention.js';
-import { conversationTraceEvents, runTraceEvents, requestContextFor } from './conversation-trace.js';
+import { conversationTraceEvents, runTraceEvents, requestContextFor, contextSelectionId, previousTurnContext } from './conversation-trace.js';
 import { compactDiagnostic, createFrameBatch, latestFailure, virtualEvents } from './live-events.js';
 import { conversationFailure } from './conversation-outcome.js';
 
@@ -1171,7 +1171,8 @@ function switchConversationWorkspace({ cwd = currentWorkdir(), force = false, ca
     return;
   }
 
-  if (state.conversationWorkspaceKey) {
+  const initialLoad = !state.conversationWorkspaceKey;
+  if (!initialLoad) {
     persistConversationForWorkspace(state.conversationWorkspaceKey, state.conversation);
   }
 
@@ -1189,11 +1190,10 @@ function switchConversationWorkspace({ cwd = currentWorkdir(), force = false, ca
 
   state.conversationWorkspaceKey = nextKey;
   state.selectedConversationTurn = null;
-  state.conversation = {
-    ...createEmptyConversationState(),
-    ...nextConversation,
-    pendingTurn: null
-  };
+  // A server-supplied default workspace needs the same pending-turn recovery
+  // as one restored from the saved project picker on page load.
+  state.conversation = nextConversation;
+  if (!initialLoad) state.conversation.pendingTurn = null;
   renderConversationStatus();
 }
 
@@ -5632,15 +5632,17 @@ function renderEventDetail() {
 
 function renderContextInspector() {
   const events = traceEvents();
-  const context = inspectRequestContext(events, state.selectedEventId, { scope: state.contextScope });
+  const follow = els.followEvents.checked;
+  const scoped = conversationEvents();
+  const handoff = follow && (events === scoped || scoped.some(event => event.id === state.selectedEventId))
+    ? previousTurnContext(scoped, state.conversation) : null;
+  const selection = handoff?.id ?? contextSelectionId(events, state.selectedEventId, follow);
+  const context = inspectRequestContext(events, selection, { scope: state.contextScope });
   state.contextInspection = context;
   if (!context) {
     state.contextRendered = null;
-    const decodeError = events.find(event => event.id === state.selectedEventId)?.body_decode_error;
-    if (decodeError) {
-      els.contextInspector.innerHTML = `<div class="context-empty"><h3>压缩请求无法解码</h3><p>${escapeHtml(decodeError)}</p><p>原始压缩字节保留在事件的 body_base64；不会把上一请求冒充为当前上下文。请检查 Node.js 编码支持或捕获上限。</p></div>`;
-      return;
-    }
+    state.contextJsonTree = null;
+    const selected = events.find(event => event.id === selection);
     if (!events.length && state.traceScope === 'conversation') {
       els.contextInspector.innerHTML = `<div class="context-empty">
         <svg class="trace-empty-icon" aria-hidden="true" viewBox="0 0 120 64" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
@@ -5652,13 +5654,28 @@ function renderContextInspector() {
       </div>`;
       return;
     }
-    const truncated = events.some((event) => event.direction === 'client_to_server' && (event.body_truncated || event.body_json_truncated));
-    const label = {all:'完整上下文',system:'System Prompt',skills:'Skills',tools:'Tools'}[state.contextView] || '上下文结构';
-    els.contextInspector.innerHTML = `<div class="context-empty"><span class="eyebrow">${label}</span><h3>${truncated ? '请求已截断，无法完整解析' : '尚未捕获可解析的模型请求'}</h3><p>${truncated ? '当前记录中的发送帧超出了捕获限制。请提高限制后重新运行，旧的截断内容无法恢复。' : '发送任务后，这里会展示实际模型请求中的对应字段。如果只有会话事件，请检查代理连接状态。'}</p><p>这里展示真实线上传输内容，不把界面对话摘要当作模型上下文。</p></div>`;
+    const available = events.findLast(event => event.type === 'model.request' && event.payload?.request_body);
+    const reason = selected?.body_decode_error ? 'decode'
+      : selected?.body_truncated || selected?.body_json_truncated ? 'truncated'
+      : available ? 'unlinked' : 'missing';
+    const showAll = state.traceScope === 'conversation' && state.events.some(event => event.type === 'model.request');
+    els.contextInspector.innerHTML = `<div class="context-empty">
+      <h3>${escapeHtml(t('trace.' + reason))}</h3>
+      <p>${escapeHtml(t('trace.' + reason + 'Hint'))}</p>
+      ${selected?.body_decode_error ? `<code>${escapeHtml(selected.body_decode_error)}</code>` : ''}
+      <div>${available ? `<button type="button" data-context-request="${escapeHtml(available.id)}">${escapeHtml(t('trace.openCaptured'))}</button>`
+        : showAll ? `<button type="button" data-trace-target="all">${escapeHtml(t('trace.allCaptures'))}</button>` : ''}
+      <button type="button" data-trace-target="timeline">${escapeHtml(t('trace.events'))}</button></div>
+    </div>`;
     return;
   }
   const renderKey = JSON.stringify([context.event.id, context.requests.length, context.sourceAvailable, context.truncated, context.referencedResponse?.id, state.contextNode, state.contextView, state.contextQuery, state.contextScope, context.chain.current.output.length, context.chain.current.response?.id, context.chain.calls.map((call) => call.results.length), context.chain.issues, context.harness.boundaries.map((event) => event.id), context.harness.executions.map(({ event }) => event.id), context.harness.relatedRuns]);
-  if (state.contextRendered?.key === renderKey && state.contextRendered.body === context.body) return;
+  const notice = handoff ? t(handoff.waiting ? 'trace.awaitingRequest' : 'trace.noGeneration', { count: handoff.turn }) : '';
+  if (state.contextRendered?.key === renderKey && state.contextRendered.body === context.body) {
+    const status = els.contextInspector.querySelector('.cx-handoff');
+    if (status.textContent !== notice) status.textContent = notice;
+    return;
+  }
   const directoryOpen = els.contextInspector.querySelector('.cx-directory')?.open ?? !window.matchMedia('(max-width: 760px)').matches;
   const result = renderContextWorkbench(context, { selectedNode: state.contextNode, group: state.contextView, query: state.contextQuery, directoryOpen });
   const old = els.contextInspector;
@@ -5684,6 +5701,7 @@ function renderContextInspector() {
   state.contextNode = result.selected.id;
   state.contextRendered = { key: renderKey, body: context.body, eventId: context.event.id, scope: context.scope, query: state.contextQuery, group: state.contextView };
   old.innerHTML = result.html;
+  old.querySelector('.cx-handoff').textContent = notice;
   state.contextJsonTree = null;
   const tree = old.querySelector('.cx-json-tree');
   if (tree) {
@@ -5885,6 +5903,10 @@ function handleMessage(raw) {
   if (message.type === 'snapshot') {
     if (reconnectAttempts) composerFeedback.clear();
     state.snapshotReady=true;
+    // The snapshot can beat /api/status. Load its workspace before matching
+    // the saved submission, not after we already checked an empty conversation.
+    state.activeRunId = Number(message.runId || 0);
+    renderStatus(message.status || {});
     const pending=state.conversation.pendingTurn;
     const recovered=pendingSnapshot(pending,message);
     if (recovered?.unconfirmed) {
@@ -5896,8 +5918,6 @@ function handleMessage(raw) {
       if (!pending.accepted && recovered.runId != null && recovered.status.state !== 'failed') acceptSubmittedDraft();
     }
     reconnectAttempts=0;
-    state.activeRunId = Number(message.runId || 0);
-    renderStatus(message.status || {});
     acceptNativeSession(message.native_session);
     renderStats(message.stats || {});
     renderProxy(message.proxy || {});
@@ -6685,6 +6705,10 @@ function bootstrap() {
   });
   els.contextInspector.addEventListener('click', async (event) => {
     const target = event.target.closest('[data-trace-target]')?.dataset.traceTarget;
+    if (target === 'timeline') {
+      setViewerTab('timeline');
+      return;
+    }
     if (target === 'input') {
       setAppTab('input');
       els.task.focus();
