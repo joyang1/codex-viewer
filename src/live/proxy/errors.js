@@ -2,6 +2,7 @@
  * Unified error handling for proxy module
  */
 
+import { isCertificateError } from './trust.js';
 import { formatTargetEndpoint } from './utils.js';
 
 /**
@@ -33,7 +34,10 @@ export function summarizeProxyError(error, targetUrl) {
   const endpoint = formatTargetEndpoint(targetUrl);
 
   let summary = rawMessage;
-  if (code === 'ETIMEDOUT') {
+  const permanent = isCertificateError(code) || code === 'INVALID_PROXY' || code === 'ERR_INVALID_URL';
+  if (isCertificateError(code)) {
+    summary = `Cannot verify TLS for ${endpoint} (${code}). Check the proxy certificate chain or set NODE_EXTRA_CA_CERTS to a trusted CA bundle and restart Viewer.`;
+  } else if (code === 'ETIMEDOUT') {
     summary = `Upstream timeout reaching ${endpoint}`;
   } else if (code === 'ENOTFOUND') {
     summary = `DNS lookup failed for ${endpoint}`;
@@ -47,6 +51,8 @@ export function summarizeProxyError(error, targetUrl) {
 
   return {
     code: code || null,
+    status: permanent ? 400 : error?.statusCode || (code === 'ETIMEDOUT' ? 504 : 502),
+    retryable: !permanent && (!error?.statusCode || error.statusCode >= 500),
     endpoint,
     summary,
     message: rawMessage
@@ -69,6 +75,7 @@ export function buildProxyErrorBody(detail, status = 502) {
     error: {
       message: summary,
       type: 'proxy_error',
+      retryable: detail.retryable ?? status >= 500,
       code,
       param: null
     },

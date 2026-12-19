@@ -19,7 +19,9 @@ program
   .option('-p, --port <port>', 'server port', '3789')
   .option('-H, --host <host>', 'server host', '127.0.0.1')
   .option('--codex-bin <path>', 'codex executable path (default: app runtime when available, otherwise PATH)')
-  .option('--max-events <n>', 'soft event budget (context evidence is never evicted)', '3000')
+  .option('--max-events <n>', 'soft event budget (context prioritized until the byte cap)', '3000')
+  .option('--max-capture-mb <n>', 'retained event budget in MiB (oldest first)', '256')
+  .option('--response-timeout-ms <ms>', 'upstream response inactivity timeout', '180000')
   .option('--capture-file <path>', 'private capture checkpoint (default: .codex-viewer/capture-<port>.json)')
   .option('--no-persist-capture', 'keep capture in memory only; do not save or restore it')
   .option('--proxy-port <port>', 'direct proxy listen port (0 = random free port)', '0')
@@ -40,6 +42,10 @@ program
       throw new Error(`Invalid max-events: ${options.maxEvents}`);
     }
 
+    const maxCaptureBytes = Number(options.maxCaptureMb) * 1024 * 1024;
+    const responseTimeoutMs = Number(options.responseTimeoutMs);
+    if (!Number.isSafeInteger(maxCaptureBytes) || maxCaptureBytes < 1048576 || maxCaptureBytes > 384*1024*1024) throw new Error('max-capture-mb must be between 1 and 384');
+    if (!Number.isSafeInteger(responseTimeoutMs) || responseTimeoutMs < 1000 || responseTimeoutMs > 2147483647) throw new Error('Invalid response-timeout-ms');
     const proxyPort = Number.parseInt(String(options.proxyPort || '0'), 10);
     if (!Number.isFinite(proxyPort) || proxyPort < 0) {
       throw new Error(`Invalid proxy-port: ${options.proxyPort}`);
@@ -66,7 +72,7 @@ program
       options: {
         codexBin: options.codexBin,
         workdir,
-        maxEvents,
+        maxEvents, maxCaptureBytes, responseTimeoutMs,
         captureFile: options.persistCapture === false ? null : path.resolve(options.captureFile || path.join(workdir, '.codex-viewer', `capture-${port}.json`)),
         proxy: true,
         proxyPort,

@@ -10,8 +10,7 @@ import http from 'node:http';
 import https from 'node:https';
 import { randomUUID } from 'node:crypto';
 import { URL } from 'node:url';
-import { WebSocket, WebSocketServer } from 'ws';
-
+import { WebSocketServer } from 'ws';
 import {
   DEFAULT_UPSTREAM_TIMEOUT_MS,
   DEFAULT_MAX_BODY_BYTES,
@@ -20,36 +19,20 @@ import {
   DEFAULT_OPENAI_ORIGIN,
   DEFAULT_CHATGPT_ORIGIN
 } from './constants.js';
+import { nowIso, redactHeaders, normalizeHeaders, getProxyAgent, sanitizeForwardHeaders, endToEndHeaders } from './utils.js';
+import { serializeCapturedBody, captureChunk, enrichSerializedBody } from './body-capture.js';
+import { resolveProxyTarget } from './target-resolver.js';
+import { summarizeProxyError, buildProxyErrorBody } from './errors.js';
+import { relayWebSocket } from './ws-relay.js';
+import { upstreamTls } from './trust.js';
 
-import {
-  nowIso,
-  redactHeaders,
-  normalizeHeaders,
-  getProxyAgent,
-  sanitizeForwardHeaders
-} from './utils.js';
-
-import {
-  serializeCapturedBody,
-  captureChunk,
-  enrichSerializedBody,
-  enrichWsFrame
-} from './body-capture.js';
-
-import {
-  resolveProxyTarget,
-  getWsBaseUrl
-} from './target-resolver.js';
-
-import {
-  summarizeProxyError,
-  buildProxyErrorBody
-} from './errors.js';
-
-import {
-  relayWsClose,
-  flushPendingWsFrames
-} from './ws-utils.js';
+function notify(callback) {
+  try {
+    callback();
+  } catch {
+    // Observation failures must not interrupt forwarding or other observers.
+  }
+}
 
 /**
  * @typedef {Object} ProxyStatus
@@ -87,6 +70,7 @@ export class DirectBackendProxy {
     openAiOrigin = DEFAULT_OPENAI_ORIGIN,
     chatgptOrigin = DEFAULT_CHATGPT_ORIGIN,
     upstreamTimeoutMs = DEFAULT_UPSTREAM_TIMEOUT_MS,
+    responseTimeoutMs = 180000,
     maxBodyBytes = DEFAULT_MAX_BODY_BYTES,
     maxWsBytes = DEFAULT_MAX_WS_BYTES,
     maxJsonBytes = DEFAULT_MAX_JSON_BYTES,
@@ -113,7 +97,8 @@ export class DirectBackendProxy {
     this.listening = false;
     this.boundPort = null;
     this.eventSeq = 0;
-    this.requestRuns = new Map();
+    this.responseTimeoutMs = Number(responseTimeoutMs) || 180000;
+    this.relays = new Set();
   }
 
   /**
@@ -141,6 +126,7 @@ export class DirectBackendProxy {
       openai_origin: this.openAiOrigin,
       chatgpt_origin: this.chatgptOrigin,
       upstream_timeout_ms: this.upstreamTimeoutMs,
+      response_timeout_ms: this.responseTimeoutMs,
       max_body_bytes: this.maxBodyBytes,
       max_ws_bytes: this.maxWsBytes,
       max_json_bytes: this.maxJsonBytes
@@ -153,17 +139,37 @@ export class DirectBackendProxy {
    */
   emitNetworkEvent(partial) {
     this.eventSeq += 1;
-    const requestId = partial.request_id;
-    if (requestId && !this.requestRuns.has(requestId)) this.requestRuns.set(requestId, this.getRunId());
-    const runId = this.requestRuns.get(requestId) ?? this.getRunId();
-    this.onEvent({
+    const runId = partial.runId ?? this.getRunId();
+    const event = {
       id: `network-${runId}-${this.eventSeq}`,
       timestamp: nowIso(),
       runId,
       category: 'network',
       ...partial
+    };
+    notify(() => this.onEvent(event));
+  }
+
+  target(req) {
+    const target = resolveProxyTarget(req.url, {
+      openAiOrigin: this.openAiOrigin,
+      chatgptOrigin: this.chatgptOrigin,
+      headers: req.headers
     });
-    if (['network.response', 'network.ws.close', 'network.error'].includes(partial.type)) this.requestRuns.delete(requestId);
+    // Match the mapped API root, not names inside MCP or other side routes.
+    target.capture = /^\/(?:v1|backend-api(?:\/codex)?)\/(?:responses|chat\/completions|compact|realtime)(?:\/|$)/.test(
+      target.path.split('?', 1)[0]
+    );
+    return target;
+  }
+
+  reportError(detail, url, runId) {
+    notify(() => this.onError(detail));
+    notify(() => this.onUpstreamStatus({ state: 'error', url, runId, at: nowIso(), ...detail }));
+  }
+
+  reportOk(url, runId) {
+    notify(() => this.onUpstreamStatus({ state: 'ok', url, runId, at: nowIso() }));
   }
 
   /**
@@ -197,8 +203,16 @@ export class DirectBackendProxy {
         });
       });
     } catch (error) {
-      try { this.server?.close(); } catch { /* ignore */ }
-      try { this.wsServer?.close(); } catch { /* ignore */ }
+      try {
+        this.server?.close();
+      } catch {
+        /* ignore */
+      }
+      try {
+        this.wsServer?.close();
+      } catch {
+        /* ignore */
+      }
       this.server = null;
       this.wsServer = null;
       this.boundPort = null;
@@ -219,170 +233,165 @@ export class DirectBackendProxy {
       return;
     }
 
+    for (const stop of this.relays) stop();
     await new Promise((resolve) => {
       try {
         this.server.close(() => resolve());
+        this.server.closeAllConnections?.();
       } catch {
         resolve();
       }
     });
 
-    try { this.wsServer?.close(); } catch { /* ignore */ }
+    try {
+      this.wsServer?.close();
+    } catch {
+      /* ignore */
+    }
     this.server = null;
     this.wsServer = null;
     this.boundPort = null;
     this.listening = false;
   }
 
-/**
+  /**
    * Handle HTTP request
    * @param {http.IncomingMessage} req
    * @param {http.ServerResponse} res
    */
   handleHttp(req, res) {
-    const reqId = randomUUID();
-    const target = resolveProxyTarget(req.url || '/', {
-      openAiOrigin: this.openAiOrigin,
-      chatgptOrigin: this.chatgptOrigin
-    });
-    const targetUrl = target.url;
-    const requestHeaders = redactHeaders(normalizeHeaders(req.headers || {}));
-    const reqChunks = [];
-    const reqSize = { total: 0, captured: 0 };
-
-    const upstream = new URL(targetUrl);
-    const headers = sanitizeForwardHeaders(req.headers || {});
-    headers.host = upstream.host;
-
-    const upstreamReq = (upstream.protocol === 'http:' ? http : https).request(
-      {
-        protocol: upstream.protocol,
-        hostname: upstream.hostname,
-        port: upstream.port || (upstream.protocol === 'http:' ? 80 : 443),
-        method: req.method || 'GET',
-        path: `${upstream.pathname}${upstream.search}`,
-        headers,
-        agent: getProxyAgent(targetUrl)
-      },
-      (upstreamRes) => {
-        const responseHeaders = redactHeaders(normalizeHeaders(upstreamRes.headers || {}));
-        const respChunks = [];
-        const respSize = { total: 0, captured: 0 };
-
-        res.writeHead(upstreamRes.statusCode || 502, upstreamRes.headers || {});
-
-        upstreamRes.on('data', (chunk) => {
-          captureChunk(respChunks, respSize, chunk, this.maxBodyBytes);
-          res.write(chunk);
-        });
-
-        upstreamRes.on('end', () => {
-          res.end();
-          this.onUpstreamStatus({
-            state: 'ok',
-            url: targetUrl,
-            at: nowIso()
-          });
-          const captured = enrichSerializedBody(
-            serializeCapturedBody(respChunks, respSize.total, responseHeaders, this.maxBodyBytes),
-            responseHeaders,
-            { maxJsonBytes: this.maxJsonBytes }
-          );
-
-          this.emitNetworkEvent({
-            type: 'network.response',
-            summary: `${upstreamRes.statusCode || '-'} ${req.method || 'GET'} ${targetUrl}`,
-            request_id: reqId,
-            method: req.method || 'GET',
-            url: targetUrl,
-            status: upstreamRes.statusCode || null,
-            headers: responseHeaders,
-            ...captured
-          });
-        });
-
-        upstreamRes.on('error', (error) => {
-          const detail = summarizeProxyError(error, targetUrl);
-          this.onError(detail);
-          this.onUpstreamStatus({
-            state: 'error',
-            url: targetUrl,
-            at: nowIso(),
-            ...detail
-          });
-          this.emitNetworkEvent({
-            type: 'network.error',
-            summary: `Upstream response error: ${detail.summary}`,
-            request_id: reqId,
-            url: targetUrl,
-            message: detail.message,
-            error_code: detail.code
-          });
-        });
-      }
-    );
-
-    upstreamReq.setTimeout(this.upstreamTimeoutMs, () => {
-      const error = new Error(`upstream request timeout after ${this.upstreamTimeoutMs}ms`);
-      error.code = 'ETIMEDOUT';
-      upstreamReq.destroy(error);
-    });
-
-    upstreamReq.on('error', (error) => {
-      const detail = summarizeProxyError(error, targetUrl);
-      this.onError(detail);
-      this.onUpstreamStatus({
-        state: 'error',
-        url: targetUrl,
-        at: nowIso(),
-        ...detail
-      });
+    let target;
+    try {
+      target = this.target(req);
+    } catch {
+      res.writeHead(400).end();
+      return;
+    }
+    const { url, capture, runId = this.getRunId() } = target;
+    const upstream = new URL(url);
+    const request_id = randomUUID();
+    const method = req.method || 'GET';
+    const meta = { request_id, runId, method, url };
+    const tunnel = new AbortController();
+    let upstreamReq,
+      timer,
+      finished = false;
+    const cleanup = () => {
+      finished = true;
+      clearTimeout(timer);
+      this.relays.delete(abort);
+    };
+    const destroyUpstream = () => {
+      if (!upstreamReq?.socket) tunnel.abort();
+      upstreamReq?.destroy();
+    };
+    const abort = () => {
+      cleanup();
+      destroyUpstream();
+      res.destroy();
+    };
+    const fail = (error) => {
+      if (finished) return;
+      cleanup();
+      destroyUpstream();
+      const detail = summarizeProxyError(error, url);
       if (!res.headersSent) {
-        res.writeHead(502, { 'content-type': 'application/json; charset=utf-8' });
+        res.writeHead(detail.status, { 'content-type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify(buildProxyErrorBody(detail, detail.status)));
+      } else res.destroy();
+      if (capture) {
+        this.reportError(detail, url, runId);
+        this.emitNetworkEvent({
+          ...meta,
+          type: 'network.error',
+          summary: detail.summary,
+          message: detail.message,
+          status: detail.status,
+          error_code: detail.code,
+          retryable: detail.retryable
+        });
       }
-      res.end(JSON.stringify(buildProxyErrorBody(detail, 502)));
-      this.emitNetworkEvent({
-        type: 'network.error',
-        summary: `Upstream request error: ${detail.summary}`,
-        request_id: reqId,
-        method: req.method || 'GET',
-        url: targetUrl,
-        message: detail.message,
-        error_code: detail.code
+    };
+    const timeout = () => fail(Object.assign(new Error('Upstream timeout'), { code: 'ETIMEDOUT' }));
+    const observe = (stream, partial) => {
+      if (!capture) return;
+      const headers = redactHeaders(normalizeHeaders(stream.headers));
+      const chunks = [],
+        size = { total: 0, captured: 0 };
+      stream.on('data', (chunk) => captureChunk(chunks, size, chunk, this.maxBodyBytes));
+      stream.on('end', () => {
+        if (finished) return;
+        const body = enrichSerializedBody(
+          serializeCapturedBody(chunks, size.total, headers, this.maxBodyBytes),
+          headers,
+          { maxJsonBytes: this.maxJsonBytes }
+        );
+        this.emitNetworkEvent({ ...meta, ...partial, headers, ...body });
+      });
+    };
+    try {
+      const secure = upstream.protocol === 'https:';
+      upstreamReq = (secure ? https : http).request(upstream, {
+        method,
+        headers: { ...sanitizeForwardHeaders(req.headers), host: upstream.host },
+        agent: getProxyAgent(url, tunnel.signal),
+        ...(secure ? upstreamTls() : {})
+      });
+    } catch (error) {
+      fail(error);
+      return;
+    }
+    this.relays.add(abort);
+    timer = setTimeout(timeout, this.upstreamTimeoutMs);
+    upstreamReq.on('socket', (socket) => {
+      const ready = () => {
+        clearTimeout(timer);
+        if (!finished) upstreamReq.setTimeout(this.responseTimeoutMs, timeout);
+      };
+      // A TLS socket wrapping an established CONNECT tunnel is already TCP-connected.
+      if (socket.encrypted && !socket.authorized) socket.once('secureConnect', ready);
+      else if (socket.connecting) socket.once('connect', ready);
+      else ready();
+    });
+    upstreamReq.on('error', fail);
+    const invalidStatus = () => fail(Object.assign(new Error('Invalid upstream HTTP status'), {
+      code: 'INVALID_UPSTREAM_STATUS'
+    }));
+    // A 101 with Upgrade bypasses the normal response callback entirely.
+    upstreamReq.on('upgrade', (_incoming, socket) => {
+      socket.destroy();
+      invalidStatus();
+    });
+    upstreamReq.on('response', (incoming) => {
+      clearTimeout(timer);
+      incoming.on('error', fail);
+      incoming.on('aborted', () => fail(Object.assign(new Error('Response aborted'), { code: 'ECONNRESET' })));
+      const status = incoming.statusCode;
+      if (!Number.isInteger(status) || status < 200 || status > 599) return invalidStatus();
+      res.writeHead(status, endToEndHeaders(incoming.headers));
+      incoming.pipe(res);
+      observe(incoming, { type: 'network.response', summary: status + ' ' + method + ' ' + url, status });
+      incoming.on('end', () => {
+        if (finished) return;
+        cleanup();
+        if (capture && status >= 200 && status < 300) this.reportOk(url, runId);
+        else if (capture && status >= 400)
+          this.reportError(
+            summarizeProxyError(
+              Object.assign(new Error('Upstream HTTP ' + status), { code: 'HTTP_' + status, statusCode: status }),
+              url
+            ),
+            url,
+            runId
+          );
       });
     });
-
-    req.on('data', (chunk) => {
-      captureChunk(reqChunks, reqSize, chunk, this.maxBodyBytes);
-      upstreamReq.write(chunk);
+    res.on('close', () => {
+      if (!finished && !res.writableFinished) abort();
     });
-
-    req.on('end', () => {
-      upstreamReq.end();
-      const captured = enrichSerializedBody(
-        serializeCapturedBody(reqChunks, reqSize.total, requestHeaders, this.maxBodyBytes),
-        requestHeaders,
-        { maxJsonBytes: this.maxJsonBytes }
-      );
-
-      const messageCount = captured.message_body?.message_count;
-      const suffix = Number.isFinite(messageCount) ? ` (messages:${messageCount})` : '';
-
-      this.emitNetworkEvent({
-        type: 'network.request',
-        summary: `${req.method || 'GET'} ${targetUrl}${suffix}`,
-        request_id: reqId,
-        method: req.method || 'GET',
-        url: targetUrl,
-        headers: requestHeaders,
-        ...captured
-      });
-    });
-
-    req.on('error', (error) => {
-      this.onError(error);
-      try { upstreamReq.destroy(error); } catch { /* ignore */ }
-    });
+    req.on('error', abort);
+    req.pipe(upstreamReq);
+    observe(req, { type: 'network.request', summary: method + ' ' + url });
   }
 
   /**
@@ -408,165 +417,13 @@ export class DirectBackendProxy {
    * @param {http.IncomingMessage} req
    */
   handleWsConnection(clientWs, req) {
-    const reqId = randomUUID();
-    const pendingClientFrames = [];
-    const target = resolveProxyTarget(req.url || '/', {
-      openAiOrigin: this.openAiOrigin,
-      chatgptOrigin: this.chatgptOrigin
-    });
-
-    const targetWsUrl = `${getWsBaseUrl(target.origin)}${target.path}`;
-
-    const wsHeaders = sanitizeForwardHeaders(req.headers || {});
-    wsHeaders.host = new URL(target.origin).host;
-
-    const upstreamWs = new WebSocket(targetWsUrl, {
-      headers: wsHeaders,
-      agent: getProxyAgent(targetWsUrl)
-    });
-
-    const timeoutId = setTimeout(() => {
-      const error = new Error(`upstream websocket timeout after ${this.upstreamTimeoutMs}ms`);
-      error.code = 'ETIMEDOUT';
-      try { upstreamWs.terminate(); } catch { /* ignore */ }
-      const detail = summarizeProxyError(error, targetWsUrl);
-      this.onError(detail);
-      this.onUpstreamStatus({
-        state: 'error',
-        url: targetWsUrl,
-        at: nowIso(),
-        ...detail
-      });
-      this.emitNetworkEvent({
-        type: 'network.ws.error',
-        summary: `WS server error: ${detail.summary}`,
-        request_id: reqId,
-        direction: 'server',
-        url: targetWsUrl,
-        message: detail.message,
-        error_code: detail.code
-      });
-    }, this.upstreamTimeoutMs);
-
-    this.emitNetworkEvent({
-      type: 'network.ws.open',
-      summary: `WS open ${targetWsUrl}`,
-      request_id: reqId,
-      url: targetWsUrl
-    });
-
-    upstreamWs.on('open', () => {
-      clearTimeout(timeoutId);
-      const flushed = flushPendingWsFrames(upstreamWs, pendingClientFrames);
-      this.onUpstreamStatus({
-        state: 'ok',
-        url: targetWsUrl,
-        at: nowIso()
-      });
-      if (flushed > 0) {
-        this.emitNetworkEvent({
-          type: 'network.ws.flush',
-          summary: `WS flushed ${flushed} buffered frame(s) to ${targetWsUrl}`,
-          request_id: reqId,
-          direction: 'client_to_server',
-          url: targetWsUrl,
-          flushed_frames: flushed
-        });
-      }
-    });
-
-    clientWs.on('message', (data, isBinary) => {
-      if (upstreamWs.readyState === WebSocket.OPEN) {
-        upstreamWs.send(data, { binary: isBinary });
-      } else if (upstreamWs.readyState === WebSocket.CONNECTING) {
-        if (pendingClientFrames.length >= 64) {
-          clientWs.close(1013, 'Proxy upstream is not ready; no buffered frames were dropped');
-          return;
-        }
-        pendingClientFrames.push({
-          data: Buffer.isBuffer(data) ? Buffer.from(data) : String(data),
-          isBinary
-        });
-      }
-
-      this.emitNetworkEvent({
-        type: 'network.ws.frame',
-        summary: `WS client->upstream ${targetWsUrl}`,
-        request_id: reqId,
-        direction: 'client_to_server',
-        url: targetWsUrl,
-        ...enrichWsFrame(data, isBinary, this.maxWsBytes, this.maxJsonBytes)
-      });
-    });
-
-    upstreamWs.on('message', (data, isBinary) => {
-      if (clientWs.readyState === WebSocket.OPEN) {
-        clientWs.send(data, { binary: isBinary });
-      }
-
-      this.emitNetworkEvent({
-        type: 'network.ws.frame',
-        summary: `WS upstream->client ${targetWsUrl}`,
-        request_id: reqId,
-        direction: 'server_to_client',
-        url: targetWsUrl,
-        ...enrichWsFrame(data, isBinary, this.maxWsBytes, this.maxJsonBytes)
-      });
-    });
-
-    clientWs.on('close', (code, reason) => {
-      clearTimeout(timeoutId);
-      pendingClientFrames.length = 0;
-      relayWsClose(upstreamWs, code, reason);
-      this.emitNetworkEvent({
-        type: 'network.ws.close',
-        summary: `WS client close ${targetWsUrl}`,
-        request_id: reqId,
-        direction: 'client',
-        close_code: code || null,
-        close_reason: Buffer.isBuffer(reason) ? reason.toString('utf8') : String(reason || '')
-      });
-    });
-
-    upstreamWs.on('close', (code, reason) => {
-      clearTimeout(timeoutId);
-      pendingClientFrames.length = 0;
-      relayWsClose(clientWs, code, reason);
-      this.emitNetworkEvent({
-        type: 'network.ws.close',
-        summary: `WS upstream close ${targetWsUrl}`,
-        request_id: reqId,
-        direction: 'server',
-        close_code: code || null,
-        close_reason: Buffer.isBuffer(reason) ? reason.toString('utf8') : String(reason || '')
-      });
-    });
-
-    const handleWsError = (direction) => (error) => {
-      clearTimeout(timeoutId);
-      const detail = summarizeProxyError(error, targetWsUrl);
-      this.onError(detail);
-      if (direction === 'server') {
-        this.onUpstreamStatus({
-          state: 'error',
-          url: targetWsUrl,
-          at: nowIso(),
-          ...detail
-        });
-      }
-      this.emitNetworkEvent({
-        type: 'network.ws.error',
-        summary: `WS ${direction} error: ${detail.summary}`,
-        request_id: reqId,
-        direction,
-        url: targetWsUrl,
-        message: detail.message,
-        error_code: detail.code
-      });
-    };
-
-    clientWs.on('error', handleWsError('client'));
-    upstreamWs.on('error', handleWsError('server'));
+    let target;
+    try {
+      target = this.target(req);
+    } catch {
+      clientWs.close(1008, 'Invalid URL');
+      return;
+    }
+    relayWebSocket(this, clientWs, req, target);
   }
-
 }

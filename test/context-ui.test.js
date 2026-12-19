@@ -521,6 +521,9 @@ test('context browser: streaming contrast, native request navigation and live fo
       await page.locator('#exportTrace').click();
       const downloaded = JSON.parse(await readFile(await (await downloadPromise).path(), 'utf8'));
       assert.equal(downloaded.conversation_scope, 'conversation');
+      assert.equal(downloaded.stats_scope, 'retained-conversation');
+      assert.equal(downloaded.run_stats.event_count, downloaded.events.length);
+      assert.equal(downloaded.run_stats.generation_count, 1);
       assert.ok(downloaded.events.every(event => event.runId === 43));
       await emit({ id: 'second-reply', runId: 43, type: 'model.response.message', payload: { text: 'Second answer' } });
       await deliver({ type: 'status', status: { state: 'exited', cwd, exitCode: 0 } });
@@ -550,6 +553,11 @@ test('context browser: streaming contrast, native request navigation and live fo
       await page.locator('.conversation-failure').waitFor();
       assert.match(await page.locator('.conversation-failure').textContent(), /No prompt provided via stdin/);
       assert.equal(await page.locator('.role-assistant').count(), 0, 'Failure is not manufactured assistant prose');
+      assert.equal(await page.locator('#runAlert').isHidden(), true, 'No duplicate global failure');
+      assert.equal(await page.locator('.conversation-failure pre').isHidden(), true);
+      await page.locator('.conversation-failure summary').click();
+      await page.locator('.conversation-failure [data-copy-error]').click();
+      assert.equal(await page.evaluate(()=>window.copied),failure.payload.error);
       const oldSession = await page.locator('.history-session[aria-current="true"]').getAttribute('data-history-session');
       await page.reload();
       await page.waitForFunction(() => document.querySelector('#workspaceGuard').dataset.state === 'ready');
@@ -566,6 +574,47 @@ test('context browser: streaming contrast, native request navigation and live fo
       assert.equal(await page.evaluate(() => window.sent.filter(value => value.type === 'start').length), before);
       if (process.env.UI_SCREENSHOT_DIR) await page.screenshot({ path: `${process.env.UI_SCREENSHOT_DIR}/image-input-restored.png` });
       await page.locator('.app-tab[data-app-tab="visualization"]').click();
+      assert.deepEqual(errors, []);
+    });
+    await suite.test('compact snapshot replays in order, virtualizes the timeline and clears stale alerts', async () => {
+      await page.locator('#traceSessionScope').selectOption('all');
+      const rows=Array.from({length:600},(_,i)=>({id:'entry'+i,runId:45,type:'session.request',category:'request',summary:'Entry '+i,payload:{}}));
+      await deliver({type:'snapshot.chunk', events:rows.slice(0,400)});
+      await deliver({type:'snapshot', runId:45, status:{state:'running',cwd}, events:rows.slice(400)});
+      await page.locator('[data-view-tab="timeline"]').click();
+      await page.locator('#eventList .event-viewport').waitFor();
+      assert.ok(await page.locator('#eventList .event-item').count()<60);
+      await page.locator('#eventList').evaluate(list=>{list.scrollTop=0;list.dispatchEvent(new Event('scroll'));});
+      await page.waitForFunction(()=>document.querySelector('#eventList .event-item')?.getAttribute('aria-pressed')==='false');
+      await emit({id:'err',runId:45,type:'network.error',category:'network',message:'certificate error'});
+      await page.locator('#runAlert').waitFor();
+      await emit({id:'ok',runId:45,type:'turn.completed',category:'usage'});
+      await page.locator('#runAlert').waitFor({state:'hidden'});
+      await page.locator('[data-view-tab="request"]').click();
+      assert.deepEqual(errors,[]);
+    });
+    await suite.test('Skills and Tools show unique rows and retain both request links and the exact input', async () => {
+      const tool = { type: 'function', name: 'read_pdf', description: 'Read page' };
+      const injection = { type: 'additional_tools', tools: [{ type: 'namespace', name: 'files', tools: [tool] }] };
+      const skills = { role: 'developer', content: '<skills_instructions>\n- pdf: Read a PDF\n- chart: Plot data\n</skills_instructions>' };
+      const input = [skills, injection];
+      const events = [req('first', input), done('parent', []), req('second', input, { previous_response_id: 'parent' })];
+      await deliver({ type: 'snapshot', runId: 42, status: { state: 'exited', cwd }, events });
+      await page.locator('#traceSessionScope').selectOption('all');
+      await page.locator('.cx-call[data-context-request="second"]').click();
+      for (const [group, names] of [['skills', ['pdf', 'chart']], ['tools', ['files.read_pdf']]]) {
+        const layer = page.locator('.cx-overview-counts [data-context-group="' + group + '"]');
+        assert.equal(await layer.locator('b').textContent(), String(names.length));
+        await layer.click();
+        const rows = page.locator('.cx-directory-list .cx-node');
+        assert.deepEqual(await rows.locator('span').allTextContents(), names);
+        assert.equal(await rows.first().locator('small').textContent(), '×2');
+        await rows.first().click();
+        await page.locator('.cx-sources summary').click();
+        assert.deepEqual(await page.locator('.cx-sources button').evaluateAll(items => items.map(item => item.dataset.contextRequest)), ['first','second']);
+        await page.locator('.cx-paging [data-context-node="overview"]').click();
+      }
+      assert.deepEqual((await copy()).context.input, [...input, ...input]);
       assert.deepEqual(errors, []);
     });
     await suite.test('private capture replay: every PDF inference export matches the independently audited input', {
@@ -621,6 +670,70 @@ test('context browser: streaming contrast, native request navigation and live fo
         }
       }
       assert.deepEqual(errors, []);
+    });
+    await suite.test('inspector scope never overrides the native final answer, even when run numbers are reused', async () => {
+      await page.setViewportSize({ width: 1360, height: 960 });
+      await page.locator('.app-tab[data-app-tab="input"]').click();
+      await page.locator('#newSession').click();
+      await page.evaluate(() => { window.nextRun = 91; window.resumeEvents = []; });
+      await page.locator('#task').fill('Check the final message');
+      await page.locator('#runTask').click();
+      await page.waitForFunction(() => document.querySelector('.pending [data-tool-activity-run="91"]'));
+      const submission_id = await page.evaluate(() => window.sent.findLast(entry => entry.type === 'start').submission_id);
+      const start = { id:'start-91', type:'session.request', runId:91, category:'request', payload:{submission_id} };
+      const request = { ...req('active-91', [{role:'user',content:'Question'}], {model:'actual-model'}), runId:91 };
+      await emit(start);
+      await emit({...req('setup-91', [], {model:'setup-model',generate:false}),runId:91});
+      await emit(request);
+      await page.waitForFunction(() => document.querySelector('.role-pending .model-label-text')?.textContent === 'actual-model', null, {timeout:3000});
+      await emit({id:'tool-91',runId:91,type:'item.completed',category:'tool',
+        item:{type:'command_execution',id:'tool',command:'echo check',aggregated_output:'check',status:'completed'}});
+      for (const [part, value] of ['Working ', 'on it', 'Working on it'].entries()) {
+        await emit({id:'part-'+part,runId:91,type:'model.response.message',category:'response',payload:{
+          item_id:'comment',content_index:part,text:value,output_source:part===2?'output_item.done':'output_text.done'
+        }});
+      }
+      await page.locator('.app-tab[data-app-tab="visualization"]').click();
+      await page.locator('#traceSessionScope').selectOption('all');
+      await page.locator('[data-view-tab="request"]').click();
+      await page.locator('.cx-call[data-context-request="active-91"]').waitFor();
+      for (const tab of ['overview','request','response','protocol','json','context']) {
+        await page.locator('.inspector-navigation > summary').click();
+        await page.locator('.detail-tab[data-detail-tab="' + tab + '"]').click();
+        assert.equal(await page.locator('[data-detail-pane="' + tab + '"]').first().isVisible(), true);
+        if (tab === 'response') {
+          assert.equal(await page.locator('.response-final-block .round-stage-body').textContent(), 'Working on it');
+        }
+        if (tab === 'protocol') {
+          const buttons = page.locator('#protocolFlow [data-detail-key]');
+          assert.equal(await buttons.count(), 5);
+          assert.equal(await page.locator('#protocolFlow .protocol-step-label').first().textContent(),'setup request');
+          for (const [i,title] of ['request detail','request detail','tool call detail','tool response','response detail'].entries()) {
+            await buttons.nth(i).click();
+            await page.locator('#jsonModal').waitFor({timeout:3000});
+            assert.ok((await page.locator('#jsonModalTitle').textContent()).startsWith(title));
+            await page.locator('#jsonModalClose').click();
+          }
+        }
+      }
+      await emit({id:'final-91',type:'item.completed',runId:91,category:'response',item:{type:'agent_message',phase:'final_answer',text:'Actual final answer'}});
+      await deliver({type:'status',runId:91,status:{state:'exited',exitCode:0,cwd}});
+      await page.locator('.app-tab[data-app-tab="input"]').click();
+      assert.equal(await page.locator('.role-assistant .conversation-bubble-text').innerText(),'Actual final answer');
+      assert.equal(await page.locator('.role-assistant .model-label-text').textContent(),'actual-model');
+      const other = [
+        {...start, payload:{submission_id:'different'}},
+        {...request, id:'unrelated-91'},
+        {id:'failure-91', type:'session.failed', category:'error',runId:91,summary:'Other task failed',payload:{message:'null'}}
+      ];
+      await deliver({type:'snapshot',runId:91,status:{state:'failed',exitCode:1,cwd},events:other});
+      assert.equal(await page.locator('.conversation-failure').count(),0);
+      assert.equal(await page.locator('#runAlert').isHidden(),true);
+      await page.locator('.app-tab[data-app-tab="visualization"]').click();
+      assert.equal(await page.locator('#runAlertMessage').textContent(),'Other task failed');
+      await page.locator('#traceSessionScope').selectOption('conversation');
+      assert.equal(await page.locator('.cx-call').count(),0);
+      assert.deepEqual(errors,[]);
     });
   } finally { await context.close(); await browser.close(); }
 });

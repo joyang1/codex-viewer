@@ -1,5 +1,6 @@
-import { buildContextChain, requestSessionId } from './context-chain.js';
+import { buildContextChain, requestScope } from './context-chain.js';
 import { splitContextLayers } from './context-inspector.js';
+import { isSetup } from './context-selection.js';
 
 export const CONTEXT_CATEGORIES = ['system', 'tools', 'conversation', 'mcp', 'skills'];
 
@@ -60,13 +61,12 @@ export function measureContextComposition(body, input) {
 }
 
 export function contextComposition(events, { threadId, runId } = {}) {
-  const request = events.findLast(event => {
-    if (event.type !== 'model.request' || !event.payload?.request_body || event.payload.request_body.generate === false || event.payload.request_phase === 'setup') return false;
-    const native = requestSessionId(event);
-    return threadId && native ? native === threadId : runId != null && event.runId === runId;
-  });
+  const inScope = requestScope(events, threadId, runId);
+  const request = events.findLast(event => event.type === 'model.request' &&
+    event.payload?.request_body && !isSetup(event) && inScope(event));
   if (!request) return null;
   const chain = buildContextChain(events, request.id);
+  if (!chain) return null;
   const sources = new Map(events.map(event => [event.id, event]));
   const evidence = chain.ancestry.flatMap(record => [record.event.payload?.source_event_id,
     ...(record === chain.current ? [] : [record.response?.payload?.source_event_id,

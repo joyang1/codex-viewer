@@ -119,7 +119,7 @@ export function enrichSerializedBody(serializedBody, headers, { maxJsonBytes = 2
     };
   }
 
-  if (Buffer.byteLength(bodyText, 'utf8') > maxJsonBytes) {
+  if (serializedBody.body_truncated || Buffer.byteLength(bodyText, 'utf8') > maxJsonBytes) {
     return {
       ...serializedBody,
       body_json: null,
@@ -142,14 +142,22 @@ export function enrichSerializedBody(serializedBody, headers, { maxJsonBytes = 2
     };
   }
 
-  return {
-    ...serializedBody,
-    body_json: parsed.value,
-    body_json_truncated: false,
-    body_preview: null,
-    message_body: extractMessageBody(parsed.value),
-    usage: extractUsage(parsed.value)
-  };
+  try {
+    return {
+      ...serializedBody,
+      body_json: parsed.value,
+      body_json_truncated: false,
+      body_preview: null,
+      message_body: extractMessageBody(parsed.value),
+      usage: extractUsage(parsed.value)
+    };
+  } catch {
+    // Keep the wire bytes, but do not feed uncoercible fields back into trace extraction.
+    return {
+      ...serializedBody, body_json: null, body_json_truncated: false,
+      body_decode_error: 'Invalid message or usage fields', body_preview: null, message_body: null, usage: null
+    };
+  }
 }
 
 /**

@@ -18,7 +18,7 @@ export function inspectHarnessEvidence(events, runId) {
   const executions = new Map();
   let segment = 0;
   for (const event of cli) {
-    if (event.type === 'thread.started') segment += 1;
+    if (event.type === 'thread.started' || event.type === 'turn.started') segment += 1;
     if (!['item.started', 'item.updated', 'item.completed'].includes(event.type)) continue;
     const item = event.payload?.item;
     if (!executionTypes.has(item?.type)) continue;

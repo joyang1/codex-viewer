@@ -11,27 +11,19 @@ import { safeJsonParse } from './utils.js';
  */
 export function parseSseChunkBuffer(buffer) {
   const events = [];
-  let remaining = String(buffer || '');
-
-  while (true) {
-    const boundaryIndex = remaining.indexOf('\n\n');
-    if (boundaryIndex === -1) {
-      break;
-    }
-
-    const rawEvent = remaining.slice(0, boundaryIndex);
-    remaining = remaining.slice(boundaryIndex + 2);
-
-    const dataLines = rawEvent
-      .split(/\r?\n/)
-      .filter((line) => line.startsWith('data:'))
-      .map((line) => line.slice(5).trimStart());
-
-    if (dataLines.length > 0) {
-      events.push(dataLines.join('\n'));
-    }
+  const text = String(buffer || '').replace(/^\uFEFF/, '');
+  // Treat CRLF as one newline, even when an event is split between chunks.
+  const boundary = /(?:\r\n|\n|\r(?!\n))(?:\r\n|\n|\r(?!\n))/g;
+  let start = 0;
+  for (const match of text.matchAll(boundary)) {
+    const lines = text.slice(start, match.index).split(/\r\n|\r|\n/);
+    start = match.index + match[0].length;
+    const data = lines
+      .filter((line) => line === 'data' || line.startsWith('data:'))
+      .map((line) => line.slice(5).replace(/^ /, ''));
+    if (data.length) events.push(data.join('\n'));
   }
-
+  const remaining = text.slice(start);
   return { events, remaining };
 }
 

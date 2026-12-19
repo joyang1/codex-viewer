@@ -82,6 +82,11 @@ test('running tasks reject replacement, can be stopped and allow a subsequent ru
   first.send(JSON.stringify({ type: 'start', command: 'sleep 5' }));
   const run = await started;
   assert.equal(run.status.state, 'running');
+  for (const stale of [{runId:run.runId-1},{submission_id:'different-submission'}]) {
+    const denied = waitFor(second,'error');
+    second.send(JSON.stringify({type:'stop',...stale}));
+    assert.equal((await denied).code,'STALE_RUN');
+  }
   const rejected = waitFor(second, 'error');
   second.send(JSON.stringify({ type: 'start', command: 'echo replaced' }));
   assert.equal((await rejected).code, 'RUN_IN_PROGRESS');

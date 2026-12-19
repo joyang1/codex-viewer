@@ -344,11 +344,13 @@ export async function mirrorWorkspace(cwd, { root = MIRROR_ROOT, force = false }
 }
 
 export class TerminalSession {
-  constructor({ codexBin = 'codex', defaultCwd = process.cwd(), onOutput = () => {}, onStatus = () => {} } = {}) {
+  constructor({ codexBin = 'codex', defaultCwd = process.cwd(), onOutput = () => {}, onStatus = () => {}, stopGraceMs = 3000 } = {}) {
     this.codexBin = String(codexBin || 'codex');
     this.defaultCwd = path.resolve(String(defaultCwd || process.cwd()));
     this.onOutput = onOutput;
     this.onStatus = onStatus;
+    this.stopGraceMs = stopGraceMs;
+    this.stopTimer = null;
 
     this.ptyProcess = null;
     this.pipeProcess = null;
@@ -404,9 +406,11 @@ export class TerminalSession {
   }
 
   finishRun(runId, { exitCode = null, signal = null } = {}) {
-    if (!this.canApplyRun(runId)) {
+    if (!this.canApplyRun(runId) || this.status.exitedAt) {
       return;
     }
+    clearTimeout(this.stopTimer);
+    this.stopTimer = null;
 
     const graceful =
       exitCode === 0 ||
@@ -416,11 +420,13 @@ export class TerminalSession {
       signal === 'SIGINT' ||
       signal === 'SIGTERM';
 
-    this.status.state = graceful ? 'exited' : 'failed';
+    this.status.state = this.status.stopRequested || (graceful && !this.status.error) ? 'exited' : 'failed';
+    this.status.outcome = this.status.stopRequested ? 'stopped' : this.status.state === 'failed'
+      ? 'failed' : exitCode === 0 && !signal ? 'completed' : 'interrupted';
     this.status.exitCode = exitCode;
     this.status.signal = signal;
     this.status.exitedAt = new Date().toISOString();
-    if (!graceful && !this.status.error) {
+    if (!this.status.stopRequested && !graceful && !this.status.error) {
       const plain = value => stripVTControlCharacters(value).split(/\r?\n/).filter(line => line.trim() && !line.trimStart().startsWith('{')).join('\n').trim();
       this.status.error = (plain(this.outputTail.stderr) || plain(this.outputTail.stdout)).slice(-4096)
         || `Process exited with code ${exitCode ?? 'unknown'}${signal ? ` (${signal})` : ''}.`;
@@ -479,31 +485,27 @@ export class TerminalSession {
     this.pipeProcess = proc;
     this.ptyProcess = null;
     this.status.pid = proc.pid || null;
-    this.emitStatus();
+    if (proc.pid) this.emitStatus();
 
-    proc.stdout.on('data', (chunk) => {
-      if (!this.canApplyRun(runId)) {
-        return;
+    for (const stream of ['stdout', 'stderr']) {
+      // Preserve a split UTF-8 code point between pipe reads.
+      proc[stream].setEncoding('utf8').on('data', (chunk) => {
+        if (this.canApplyRun(runId)) this.emitOutput(chunk, stream);
+      });
+    }
+    proc.stdin.on('error', (error) => {
+      if (this.canApplyRun(runId) && !this.status.exitedAt && error.code !== 'EPIPE') {
+        this.emitOutput(error.message, 'system');
       }
-      this.emitOutput(chunk.toString('utf8'), 'stdout');
-    });
-
-    proc.stderr.on('data', (chunk) => {
-      if (!this.canApplyRun(runId)) {
-        return;
-      }
-      this.emitOutput(chunk.toString('utf8'), 'stderr');
     });
 
     proc.on('error', (error) => {
       if (!this.canApplyRun(runId)) {
         return;
       }
-      this.pipeProcess = null;
-      this.status.state = 'failed';
-      this.status.error = error.message;
-      this.status.exitedAt = new Date().toISOString();
-      this.emitStatus();
+      // Failed spawns also emit close. Finalize only there, after draining stdio.
+      if (!proc.pid) this.status.error = error.message;
+      else this.emitOutput(error.message, 'system');
     });
 
     // close follows stdout/stderr drain; exit can fire before the final error text.
@@ -517,7 +519,7 @@ export class TerminalSession {
   }
 
   start({ command = 'codex', cwd = this.defaultCwd, closeStdin = false, extraEnv = {} } = {}) {
-    this.stop();
+    if (this.ptyProcess || this.pipeProcess) throw new Error('A task is already running.');
     this.currentRun += 1;
     this.outputTail = { stdout: '', stderr: '' };
     const runId = this.currentRun;
@@ -533,6 +535,7 @@ export class TerminalSession {
       this.workspaceAliasPath = null;
       this.status = {
         state: 'failed',
+        outcome: 'failed',
         pid: null,
         cols: 120,
         rows: 30,
@@ -582,6 +585,7 @@ export class TerminalSession {
         const detail =
           'Interactive codex command requires a TTY. PTY is unavailable in this environment. Use `codex exec "your task"` instead.';
         this.status.state = 'failed';
+        this.status.outcome = 'failed';
         this.status.error = detail;
         this.status.exitedAt = new Date().toISOString();
         this.emitStatus();
@@ -591,12 +595,16 @@ export class TerminalSession {
 
       try {
         this.attachPipe(runId, spec, extraEnv);
+        // Node reports ENOENT asynchronously. Wait for error/close instead of
+        // acknowledging a process that was never created.
+        if (!this.status.pid) return this.getStatus();
         started = true;
         if (closeStdin && this.pipeProcess && this.pipeProcess.stdin && !this.pipeProcess.stdin.destroyed) {
           this.pipeProcess.stdin.end();
         }
       } catch (error) {
         this.status.state = 'failed';
+        this.status.outcome = 'failed';
         this.status.error = `${ptyError ? `${ptyError.message}; ` : ''}${error.message}`;
         this.status.exitedAt = new Date().toISOString();
         this.emitStatus();
@@ -618,12 +626,13 @@ export class TerminalSession {
   }
 
   write(data) {
+    if (this.stopTimer || this.status.exitedAt) return false;
     if (this.ptyProcess) {
       this.ptyProcess.write(data);
       return true;
     }
 
-    if (!this.pipeProcess || this.pipeProcess.stdin.destroyed) {
+    if (!this.pipeProcess?.stdin?.writable) {
       return false;
     }
 
@@ -653,40 +662,22 @@ export class TerminalSession {
     return false;
   }
 
-  stop() {
-    if (this.ptyProcess) {
-      const proc = this.ptyProcess;
-      this.ptyProcess = null;
-      this.transport = null;
-
-      try {
-        proc.kill('SIGTERM');
-      } catch {
-        try {
-          proc.kill();
-        } catch {
-          // ignore
-        }
-      }
-
-      return true;
-    }
-
-    if (!this.pipeProcess) {
-      return false;
-    }
-
-    const proc = this.pipeProcess;
-    this.pipeProcess = null;
-    this.transport = null;
+  stop({ internal = false } = {}) {
+    const proc = this.ptyProcess || this.pipeProcess;
+    if (!proc || this.stopTimer || this.status.exitedAt) return false;
+    const runId = this.currentRun;
+    if (!internal) this.status.stopRequested = true;
+    // Retain the handle until exit; never signal a later run or a reused PID.
+    this.stopTimer = setTimeout(() => {
+      if (!this.canApplyRun(runId) || proc !== (this.ptyProcess || this.pipeProcess)) return;
+      if (proc.exitCode != null || proc.signalCode != null) return;
+      try { proc.kill('SIGKILL'); } catch { /* already exited */ }
+    }, this.stopGraceMs);
+    this.stopTimer.unref();
     try {
       proc.kill('SIGTERM');
     } catch {
-      try {
-        proc.kill();
-      } catch {
-        // ignore
-      }
+      // The bounded fallback above still applies while the child is alive.
     }
 
     return true;

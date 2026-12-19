@@ -1,6 +1,7 @@
 import { buildContextExport, formatContextJson } from './context-export.js';
 import { renderJsonTree } from './json-tree.js';
 import { requestTransportMode } from './harness-evidence.js';
+import { declarationNodes, directoryEntries } from './context-declarations.js';
 import { getLocale } from './i18n.js';
 
 // Called only for app-authored chrome, never captured content.
@@ -41,19 +42,8 @@ export function buildContextNodes(context) {
     nodes.push({ id: `system:${index}`, group: 'system', title: multiple ? ui(`${entry.role} · ${blocks.length} 内容块`, `${entry.role} · ${blocks.length} content blocks`) : contentTitle(entry.value, entry.role === 'instructions' ? ui('基础指令', 'Base instructions') : ui(`${entry.role} 指令`, `${entry.role} instructions`)), ...entry });
     if (multiple) blocks.forEach((value, child) => nodes.push({ id: `system:${index}:${child}`, group: 'system', title: contentTitle(value, ui(`内容块 ${child + 1}`, `Content block ${child + 1}`)), source: `${entry.source}.content[${child}]`, requestId: entry.requestId, origin: entry.origin, role: entry.role, value, child: true }));
   }
-  for (const [index, entry] of context.skills.entries()) {
-    nodes.push({ id: `skill:${index}`, group: 'skills', title: contentTitle(entry.text, ui(`技能区段 ${index + 1}`, `Skill section ${index + 1}`)), ...entry, value: entry.text });
-    // Catalog entries are views into a captured span, not evidence of skill execution.
-    const matches = [...entry.text.matchAll(/^[-*]\s+([\w][\w:./-]*):\s+[^\n]+/gm)];
-    matches.forEach((match, child) => {
-      const start = match.index;
-      const lineEnd = entry.text.indexOf('\n', start);
-      const end = lineEnd < 0 ? entry.text.length : lineEnd;
-      nodes.push({ id: `skill:${index}:${child}`, group: 'skills', title: match[1], source: entry.source, requestId: entry.requestId, origin: entry.origin,
-        start: entry.start + start, end: entry.start + end, value: entry.text.slice(start, end), catalog: true });
-    });
-  }
-  context.toolDefinitions.forEach((entry, index) => nodes.push({ id: `definition:${index}`, group: 'tools', title: entry.name, ...entry }));
+  nodes.push(...declarationNodes(context, (text, index) =>
+    contentTitle(text, ui(`技能区段 ${index + 1}`, `Skill section ${index + 1}`))));
   context.toolIO.forEach((entry, index) => nodes.push({ id: `io:${index}`, group: 'io', title: `${entry.value.name || entry.value.type || entry.value.role}${entry.value.call_id ? ` · ${entry.value.call_id}` : ''}`, ...entry }));
   context.input.forEach((value, index) => {
     const role = value?.role || value?.type || 'text';
@@ -61,7 +51,7 @@ export function buildContextNodes(context) {
     nodes.push({ id: `input:${index}`, group: 'input', title: label, role, ...context.origins[index], value, index,
       unchanged: context.scope !== 'linked' && Boolean(context.previous) && index < context.commonPrefix });
   });
-  context.chain.current.output.forEach((value, index) => nodes.push({ id: `output:${index}`, group: 'output', title: value.name || value.type || 'output', source: context.chain.current.outputSources[index]?.source, value }));
+  context.chain.current.output.forEach((value, index) => nodes.push({ id: `output:${index}`, group: 'output', title: value?.name || value?.type || 'output', source: context.chain.current.outputSources[index]?.source, value }));
   context.changes.forEach((value, index) => nodes.push({ id: `change:${index}`, group: 'changes', title: value.key, source: value.key, value }));
   contextGroups().forEach(([id, title]) => nodes.push({ id: `group:${id}`, group: 'directory', title, targetGroup: id }));
   nodes.push({ id: 'json', group: 'json', title: context.scope === 'linked' ? ui('当前上下文 JSON', 'Current context JSON') : ui('原始请求 JSON', 'Raw request JSON') });
@@ -72,8 +62,8 @@ export function buildContextNodes(context) {
 
 const contextGroups = () => [
   ['system', 'System Prompt', ui('系统 / 开发者指令', 'System / developer instructions')],
-  ['skills', 'Skills', ui('从指令中提取，不重复计量', 'Extracted from instructions, not counted twice')],
-  ['tools', 'Tools', ui('命名空间 / 工具定义', 'Namespaces / tool definitions')],
+  ['skills', 'Skills', ui('相同声明合并，保留所有来源', 'Identical declarations grouped by content')],
+  ['tools', 'Tools', ui('按命名空间和定义区分，不含调用记录', 'Distinct definitions by namespace, not executions')],
   ['io', ui('工具调用 / 回传', 'Tool calls / results'), ui('本次输入中的执行记录', 'Execution records in this input')],
   ['input', ui('输入序列', 'Input sequence'), ui('按请求中的原始顺序', 'Original request order')],
   ['output', ui('模型输出', 'Model output'), ui('本次调用的完整输出项', 'Captured output items for this call')],
@@ -81,13 +71,48 @@ const contextGroups = () => [
 ];
 
 function nodeButton(node, selected) {
-  return `<button type="button" class="cx-node ${node.catalog || node.child || node.namespace ? 'cx-child' : ''}" data-context-node="${escape(node.id)}" aria-pressed="${node.id === selected}"><span>${escape(node.title)}</span><small>${node.group === 'input' ? String(node.index + 1).padStart(2, '0') : node.isNamespace ? 'NS' : node.catalog ? ui('技能', 'Skill') : ''}</small></button>`;
+  const labels = [];
+  if (node.group === 'input') labels.push(String(node.index + 1).padStart(2, '0'));
+  if (node.isNamespace) labels.push('NS');
+  if (node.variant) labels.push(node.variant);
+  if (node.locations?.length > 1) labels.push('×' + node.locations.length);
+  return `<button type="button" class="cx-node ${node.child ? 'cx-child' : ''}" data-context-node="${escape(node.id)}" aria-pressed="${node.id === selected}"><span>${escape(node.title)}</span><small>${labels.join(' · ')}</small></button>`;
+}
+
+function originalDeclarations(children, group, selectedId) {
+  const parents = children.filter(node => node.container);
+  if (!parents.length) return '';
+  const title = group === 'tools' ? ui('命名空间原文', 'Raw namespaces') : ui('技能区段原文', 'Raw skill sections');
+  const open = parents.some(node => node.id === selectedId);
+  return `<details class="cx-originals" ${open ? 'open' : ''}><summary>${title} · ${parents.length}</summary>${parents.map(node => nodeButton(node, selectedId)).join('')}</details>`;
+}
+
+function declarationSources(context, node) {
+  if (!(node.locations?.length > 1)) return '';
+  const requests = new Map(context.requests.map((entry, i) => [entry.id, i + 1]));
+  const rows = node.locations.map(location => {
+    const id = location.requestId || context.event.id;
+    const range = location.start == null ? '' : ` [${location.start}, ${location.end})`;
+    return `<li><button type="button" data-context-request="${escape(id)}">${ui('来源请求', 'Source request')} ${requests.get(id) ?? '?'}</button><code>${escape(location.source + range)}</code></li>`;
+  });
+  return `<details class="cx-sources"><summary>${ui(`出现 ${rows.length} 次，查看全部来源`, `View all ${rows.length} occurrences`)}</summary><ol>${rows.join('')}</ol></details>`;
+}
+
+function directoryPreview(entry) {
+  if (entry.catalog) return entry.value.replace(/^[-*]\s+[\w:./-]+:\s+/, '');
+  if (entry.group === 'tools') return readableContextText(entry.value?.function?.description || entry.value?.description || entry.value?.type);
+  return readableContextText(entry.value).replace(/\s+/g, ' ').slice(0, 180);
 }
 
 function schemaTable(schema) {
   const properties = schema?.properties;
   if (!properties || typeof properties !== 'object') return '';
-  return `<div class="cx-table-wrap"><table class="cx-schema"><thead><tr><th>${ui('参数', 'Parameter')}</th><th>${ui('类型', 'Type')}</th><th>${ui('说明', 'Description')}</th></tr></thead><tbody>${Object.entries(properties).map(([key, value]) => `<tr><td><code>${escape(key)}</code>${schema.required?.includes(key) ? `<small>${ui('必填', 'Required')}</small>` : ''}</td><td>${escape(Array.isArray(value.type) ? value.type.join(' | ') : value.type || (value.anyOf || value.oneOf ? 'union' : '—'))}</td><td>${escape(value.description || '')}${value.enum ? `<code>${escape(json(value.enum))}</code>` : ''}</td></tr>`).join('')}</tbody></table></div>`;
+  const required = new Set(Array.isArray(schema.required) ? schema.required : []);
+  const rows = Object.entries(properties).map(([key, value]) => {
+    const type = Array.isArray(value?.type) ? value.type.join(' | ') : value?.type || (value?.anyOf || value?.oneOf ? 'union' : '—');
+    return `<tr><td><code>${escape(key)}</code>${required.has(key) ? `<small>${ui('必填', 'Required')}</small>` : ''}</td><td>${escape(type)}</td><td>${escape(readableContextText(value?.description))}${value?.enum ? `<code>${escape(json(value.enum))}</code>` : ''}</td></tr>`;
+  });
+  return `<div class="cx-table-wrap"><table class="cx-schema"><thead><tr><th>${ui('参数', 'Parameter')}</th><th>${ui('类型', 'Type')}</th><th>${ui('说明', 'Description')}</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
 }
 
 function textDocument(text) {
@@ -114,6 +139,34 @@ function renderCapturedImages(value, source) {
   return capturedImages(value, source).map((image) => `<figure class="cx-captured-image"><figcaption>${ui('捕获的图片内容', 'Captured image')} · <code>${escape(image.source)}</code></figcaption>${image.url ? `<img src="${escape(image.url)}" loading="lazy" alt="${ui('模型输入中的图片', 'Image in model input')}" />` : `<p>${ui('未保留可内联预览的图片；不会自动请求外部 URL。', 'No inline preview available. External URLs are never fetched automatically.')}</p>`}</figure>`).join('');
 }
 
+// Translate only known viewer diagnostics. IDs and the audit/export records stay literal.
+const lineageMessages = new Map([
+  ['链路中存在截断请求', 'A request in the chain was truncated'],
+  ['存在未展开的服务端会话或输入项引用，不能确认完整上下文', 'Server conversation or input references remain unresolved'],
+  ['前序响应不完整或未成功完成，停止关联', 'The previous response was incomplete or unsuccessful; linking stopped'],
+  ['后续请求开始前未捕获终止响应', 'No terminal response was captured before the next request'],
+  ['同一传输存在未结束请求，响应归属可能不完整', 'Overlapping requests make response attribution uncertain'],
+  ['响应解码失败，无法确认续接输入', 'Response decoding failed; continuation input is unverified'],
+  ['响应捕获已截断，无法确认续接输入', 'Response capture was truncated; continuation input is unverified'],
+  ['重复 response_id，引用关系不确定', 'Duplicate response_id; reference is ambiguous'],
+  ['同一传输的响应 ID 不一致，无法确认响应归属', 'Conflicting response IDs on the same transport'],
+  ['流式完成项缺失；最终响应仅供审计，不能作为已验证的原生续接输入', 'Missing streamed items; the final response is audit evidence only, not verified continuation input'],
+  ['前序响应没有保留输出项，历史可能不完整', 'Previous output items were not retained; history may be incomplete']
+]);
+
+function lineageMessage(issue) {
+  if (getLocale() !== 'en') return issue;
+  const missing = '未找到可安全关联的前序响应：';
+  if (issue.startsWith(missing)) return 'No safely linked previous response: ' + issue.slice(missing.length);
+  return lineageMessages.get(issue) ?? issue;
+}
+
+function requestTarget(context, id, action = 'request') {
+  return context.requestMetrics.has(id)
+    ? `data-context-${action}="${escape(id)}"`
+    : `disabled title="${ui('请求体不可用', 'Request body unavailable')}"`;
+}
+
 function renderCoverage(context) {
   const count = context.sentInput.length;
   const images = capturedImages(context.sentInput).length;
@@ -124,10 +177,10 @@ function renderCoverage(context) {
     : context.scope === 'sent' ? ui(`原始发送输入 · ${count} 项`, `Wire input · ${count} items`)
       : ui(`${context.chain.issues.length ? '已捕获输入' : '上下文输入'} · ${context.input.length} 项 · ${number(metrics.context_input_characters)} 字符`, `${context.chain.issues.length ? 'Captured input' : 'Context input'} · ${context.input.length} items · ${number(metrics.context_input_characters)} chars`);
   return `<section class="cx-coverage" data-incomplete="${context.chain.issues.length > 0}"><strong>${heading}</strong>
-    ${sequence.laterGenerations ? `<div class="cx-selection-warning" role="status">${ui(`正在查看较早的请求，之后还有 ${sequence.laterGenerations} 次生成请求。这里不包含后续工具结果。`, `Viewing an earlier request; ${sequence.laterGenerations} later generation requests exist. Later tool results are not included here.`)} <button type="button" data-context-latest="${escape(sequence.latest.requestId)}">${ui('查看最新上下文', 'View latest context')}</button></div>` : ''}
+    ${sequence.laterGenerations ? `<div class="cx-selection-warning" role="status">${ui(`正在查看较早的请求，之后还有 ${sequence.laterGenerations} 次生成请求。这里不包含后续工具结果。`, `Viewing an earlier request; ${sequence.laterGenerations} later generation requests exist. Later tool results are not included here.`)} <button type="button" ${requestTarget(context, sequence.latest.requestId, 'latest')}>${ui('查看最新上下文', 'View latest context')}</button></div>` : ''}
     <p class="cx-size-comparison">${ui(`本次发送 ${count} 项 · ${number(metrics.wire_request_characters)} 字符`, `Sent ${count} items · ${number(metrics.wire_request_characters)} chars`)} · ${context.body.previous_response_id ? ui('引用续接', 'Referenced continuation') : ui('无续接引用', 'No continuation reference')}${images ? ` · ${images} ${ui('张图片', 'images')}` : ''}</p>
     ${context.scope === 'sent' ? `<p>${ui('这是发送包，不是全部历史。', 'This wire packet is not the full history.')} <button type="button" data-context-scope="linked">${ui('查看会话上下文', 'View session context')}</button></p>` : ''}
-    ${context.chain.issues.length ? `<p class="cx-coverage-missing">${ui('链路不完整：', 'Incomplete lineage: ')}${escape(context.chain.issues.join(' · '))}</p>` : ''}
+    ${context.chain.issues.length ? `<p class="cx-coverage-missing">${ui('链路不完整：', 'Incomplete lineage: ')}${escape(context.chain.issues.map(lineageMessage).join(' · '))}</p>` : ''}
     <details class="cx-identity"><summary>${ui('统计口径与原生来源', 'Measurement and provenance')}</summary>
     <p>${ui('展开的 input 包含已关联历史与本次增量，不含当前响应和后续调用。发送量为解码后 JSON.stringify(body) 的紧凑 JSON UTF-16 字符数，包含本次参数和图片编码，不是实际传输字节；较小不代表历史丢失。instructions / tools 单独展示；字符数不是 token 数。', 'Expanded input includes linked history and this delta, never the current response or later calls. Sent size counts UTF-16 characters in the decoded, compact JSON.stringify(body), including current parameters and encoded images, not actual transmitted bytes; smaller does not mean lost history. instructions / tools are shown separately. Characters are not tokens.')}</p>
     <small>${ui(`网络请求 ${sequence.selected.wireIndex} / ${sequence.total}；共 ${sequence.generation} 次生成请求 + ${sequence.prewarm} 次预热`, `Wire request ${sequence.selected.wireIndex} / ${sequence.total}; ${sequence.generation} generation requests + ${sequence.prewarm} prewarm requests`)} · viewer run ${escape(context.event.runId)}</small>
@@ -183,7 +236,7 @@ function renderInputMap(nodes) {
 
 function renderInputRow(node, context) {
   const kind = inputKind(node.value);
-  const role = kind === 'tools' && !node.value?.role
+  const role = node.value?.type === 'additional_tools' ? ui('工具定义', 'Definitions') : kind === 'tools' && !node.value?.role
     ? (/_output$/.test(node.role) ? ui('工具回传', 'Result') : ui('工具调用', 'Call'))
     : node.role;
   const preview = readableContextText(node.value).replace(/\s+/g, ' ').trim().slice(0, 100);
@@ -207,10 +260,10 @@ function renderOverview(context, nodes) {
     { label: 'tools', value: context.body.tools, target: 'tools' }
   ].filter((part) => part.value != null).map((part) => ({ ...part, length: size(part.value) }));
   const total = parts.reduce((sum, part) => sum + part.length, 0);
-  const countTools = context.toolDefinitions.filter((tool) => !tool.isNamespace).length;
+  const countTools = directoryEntries(nodes, 'tools').length;
   const layers = [
     ['system', 'System Prompt', context.systemPrompt.length, 'M4 3h12v14H4zM7 7h6M7 10h6M7 13h3'],
-    ['skills', 'Skills', context.skills.length, 'm10 2 2.2 5.8L18 10l-5.8 2.2L10 18l-2.2-5.8L2 10l5.8-2.2z'],
+    ['skills', 'Skills', directoryEntries(nodes, 'skills').length, 'm10 2 2.2 5.8L18 10l-5.8 2.2L10 18l-2.2-5.8L2 10l5.8-2.2z'],
     ['tools', 'Tools', countTools, 'm7 5-5 5 5 5m6-10 5 5-5 5m-2-12L9 17'],
     ['input', ui('输入序列', 'Input sequence'), inputNodes.length, 'M6 5h12M6 10h12M6 15h12M2 5h.2M2 10h.2M2 15h.2']
   ];
@@ -242,7 +295,7 @@ function renderNode(context, node, nodes) {
     return `<div class="cx-reader-title"><h3>${context.scope === 'linked' ? ui('当前上下文 JSON', 'Current context JSON') : ui('本次请求 JSON', 'This request JSON')}</h3><button type="button" data-context-json="download">${ui('下载 JSON', 'Download JSON')}</button></div>
       <details class="cx-json-description"><summary>${ui('导出范围', 'Export scope')} · ${number(source.length)} ${ui('字符', 'chars')}</summary><p class="cx-scope-note">${context.scope === 'linked' ? ui('context 保留本次模型参数和展开后的输入序列，每项内容只出现一次；selection 标明具体调用。续接引用单独放在 transport，不与完整输入同时伪装成可重放请求。原始请求及响应可另行下载审计包。', 'context contains this call\'s parameters and expanded input, each item once; selection identifies the exact call. Continuation references remain separately in transport, not combined with full input as a replayable request. Raw requests and responses are available in a separate audit download.') : ui('网络实际发送的原始请求 JSON。查看完整的已捕获历史，请切换“会话上下文”。', 'The original wire request JSON. Switch to Session context for the captured history.')}<br>${ui('2 空格缩进，不因搜索或分组而裁剪。分享前请检查敏感信息。', '2-space indentation, never filtered by search or category. Review sensitive content before sharing.')}</p>
       <button type="button" data-context-audit="download">${ui('下载原始请求与响应审计包', 'Download raw request / response audit')}</button></details>
-      ${context.chain.issues.map((issue) => `<p class="cx-warning">${escape(issue)}</p>`).join('')}
+      ${context.chain.issues.map((issue) => `<p class="cx-warning">${escape(lineageMessage(issue))}</p>`).join('')}
       <div class="cx-json-toolbar" role="group" aria-label="${ui('JSON 显示选项', 'JSON display options')}">
         <div class="cx-json-modes"><button type="button" data-json-mode="tree" aria-pressed="true">${ui('折叠视图', 'Tree view')}</button><button type="button" data-json-mode="source" aria-pressed="false">${ui('格式化原文', 'Formatted source')}</button></div>
         <div class="cx-json-tree-actions"><button type="button" data-json-tree-action="level">${ui('展开一层', 'Expand one level')}</button><button type="button" data-json-tree-action="expand">${ui('全部展开', 'Expand all')}</button><button type="button" data-json-tree-action="collapse">${ui('全部折叠', 'Collapse all')}</button></div>
@@ -255,8 +308,8 @@ function renderNode(context, node, nodes) {
     return `${renderHarnessEvidence(context)}<div class="cx-reader-title"><h3>${ui('模型工具调用与回传', 'Model tool calls and results')}</h3></div><p class="cx-scope-note">${ui('按显式 call_id 关联截至选中请求的调用和回传，另展示这次请求产生的调用，但不纳入更晚请求的结果。上方 CLI 证据是整个 run 的独立审计记录，不属于当前模型输入。重复回传保留，不把历史重发当作新执行。', 'Explicit call_id links through the selected request, plus calls emitted by this response, never results from later requests. CLI evidence above is a separate run-wide audit, not current model input. Repeated results remain visible; resends are not new executions.')}</p><div class="cx-harness">${context.chain.calls.map((call) => `<section><h4>${escape(call.item.name || call.item.type)}</h4><code>${escape(call.item.call_id || ui('缺少 call_id', 'Missing call_id'))}</code><div class="cx-call-stages"><div><b>${ui('模型发起调用', 'Model-initiated call')}</b><button type="button" data-context-request="${escape(call.requestId)}">${ui('定位请求', 'Locate request')}</button>${textDocument(readableContextText(call.item))}</div><div><b>${ui('后续请求回传', 'Results in subsequent requests')}</b>${call.results.map((result) => `<details><summary>${escape(result.source)} · ${ui('查看结果', 'View result')}</summary>${textDocument(readableContextText(result.value))}<button type="button" data-context-request="${escape(result.requestId)}">${ui('定位回传请求', 'Locate result request')}</button></details>`).join('') || `<p>${ui('截至此请求尚无匹配回传', 'No matching result through this request')}</p>`}</div></div></section>`).join('') || `<p>${ui('尚未捕获模型发起的工具调用。工具定义不等于工具执行。', 'No model-initiated tool calls captured yet. Tool definitions are not tool executions.')}</p>`}</div>`;
   }
   if (node.group === 'directory') {
-    const entries = nodes.filter((entry) => entry.group === node.targetGroup && !entry.child && !entry.catalog);
-    return `<div class="cx-reader-title"><h3>${escape(node.title)}</h3><span>${entries.length} ${ui('项', 'items')}</span></div><div class="cx-directory-list">${entries.map((entry) => `<section>${nodeButton(entry, node.id)}<code>${escape(entry.source)}</code><p>${escape(readableContextText(entry.value).replace(/\s+/g, ' ').slice(0, 180))}</p></section>`).join('') || `<p>${ui('此视图没有捕获到对应内容。可切换“关联上下文”检查历史；这不代表服务端没有这些内容。', 'No matching content was captured in this view. Switch to Linked context to inspect history; this does not imply the server lacks this content.')}</p>`}</div>`;
+    const entries = directoryEntries(nodes, node.targetGroup);
+    return `<div class="cx-reader-title"><h3>${escape(node.title)}</h3><span>${entries.length} ${ui('项', 'items')}</span></div><div class="cx-directory-list">${entries.map((entry) => `<section>${nodeButton(entry, node.id)}<code>${escape(entry.source)}</code><p>${escape(directoryPreview(entry).slice(0, 180))}</p></section>`).join('') || `<p>${ui('此视图没有捕获到对应内容。可切换“关联上下文”检查历史；这不代表服务端没有这些内容。', 'No matching content was captured in this view. Switch to Linked context to inspect history; this does not imply the server lacks this content.')}</p>`}</div>`;
   }
   const raw = `<details class="cx-raw"><summary>${ui('原始字段 / JSON', 'Raw fields / JSON')}</summary><pre>${escape(json(node.value))}</pre></details>`;
   const metadata = `<div class="cx-provenance"><code>${escape(node.source)}</code>${node.requestId ? `<button type="button" data-context-request="${escape(node.requestId)}">${ui('来源请求', 'Source request')} ${context.requests.findIndex((entry) => entry.id === node.requestId) + 1}</button>` : ''}${node.role ? `<span>role: ${escape(node.role)}</span>` : ''}<span>${number(size(node.value))} ${ui('序列化字符', 'serialized characters')}</span>${node.start != null ? `<span>${ui('字符区间', 'Character range')} [${node.start}, ${node.end})</span>` : ''}</div>`;
@@ -266,49 +319,59 @@ function renderNode(context, node, nodes) {
     content = `<p class="cx-notice">${{ added: ui('新增字段', 'Added field'), removed: ui('移除字段', 'Removed field'), changed: ui('字段已变化', 'Changed field') }[node.value.kind]} · ${ui('对比请求', 'Compare requests')} ${context.position} → ${context.position + 1}${node.value.key === context.inputKey && context.body.previous_response_id ? `<br>${ui('当前请求使用增量续接。此处比较发送包，输入项变少不表示删除了历史上下文。', 'This request uses incremental continuation. This compares wire packets; fewer input items do not mean history was deleted.')}` : ''}</p><div class="cx-diff"><section><h4>${ui('上一请求', 'Previous request')}</h4>${renderSide(node.value.before)}</section><section><h4>${ui('当前请求', 'Current request')}</h4>${renderSide(node.value.after)}</section></div>`;
   } else if (node.group === 'tools') {
     const tool = node.value?.function || node.value || {};
-    const children = nodes.filter((entry) => entry.group === 'tools' && entry.namespace === node.name);
-    content = textDocument(tool.description || ui('未提供工具描述。', 'No tool description provided.')) + (node.isNamespace ? `<h4>${ui('命名空间内的工具', 'Tools in this namespace')}</h4><div class="cx-tool-links">${children.map((child) => nodeButton(child, node.id)).join('')}</div>` : schemaTable(tool.parameters)) + raw;
+    const children = nodes.filter(entry => entry.group === 'tools' && entry.namespace === node.name &&
+      entry.locations.some(child => node.locations.some(parent =>
+        child.requestId === parent.requestId && child.source.startsWith(parent.source + '.tools['))));
+    content = textDocument(readableContextText(tool.description) || ui('未提供工具描述。', 'No tool description provided.')) + (node.isNamespace ? `<h4>${ui('命名空间内的工具', 'Tools in this namespace')}</h4><div class="cx-tool-links">${children.map((child) => nodeButton(child, node.id)).join('')}</div>` : schemaTable(tool.parameters)) + raw;
   } else if (node.group === 'parameters') {
     content = `<dl class="cx-parameters">${Object.entries(node.value).map(([key, value]) => `<div><dt>${escape(key)}</dt><dd><pre>${escape(typeof value === 'string' ? value : json(value))}</pre></dd></div>`).join('')}</dl>`;
   } else {
     const value = node.value;
     const callId = value?.call_id || value?.tool_call_id;
     const related = callId ? nodes.filter((entry) => entry.group === 'input' && entry.value !== value && (entry.value?.call_id || entry.value?.tool_call_id) === callId) : [];
-    const linkedSkills = node.group === 'system' || node.group === 'input' ? nodes.filter((entry) => entry.group === 'skills' && !entry.catalog && entry.requestId === node.requestId && (entry.source === node.source || entry.source.startsWith(`${node.source}.`))) : [];
+    const linkedSkills = node.group === 'system' || node.group === 'input' ? nodes.filter(entry => entry.group === 'skills' && !entry.catalog && entry.locations.some(location =>
+      location.requestId === node.requestId && (location.source === node.source || location.source.startsWith(`${node.source}.`)))) : [];
     content = `${node.group === 'skills' ? `<p class="cx-notice">${ui('从原文提取的技能声明或指令，不代表本轮已调用该技能。', 'Skill declarations or instructions extracted from the original text, not evidence that the skill ran this turn.')}</p>` : ''}
+      ${node.root ? `<p>${ui('技能根目录', 'Skill root')} <code>${escape(node.root)}</code></p>` : ''}
       ${callId ? `<p class="cx-notice">call_id: ${escape(callId)} ${related.length ? '' : ui('· 当前输入中未找到配对项', '· No paired item found in the current input')}</p>${related.map((entry) => nodeButton(entry, node.id)).join('')}` : ''}
       ${linkedSkills.length ? `<div class="cx-inline-links"><span>${ui('包含 Skills', 'Contains Skills')}</span>${linkedSkills.map((entry) => nodeButton(entry, node.id)).join('')}</div>` : ''}
       ${value?.type === 'additional_tools' ? `<p class="cx-notice">${ui('此输入项注入工具定义。到 Tools 中按命名空间查看工具描述和参数。', 'This input item injects tool definitions. Browse Tools by namespace for descriptions and parameters.')}</p><button type="button" data-context-group="tools">${ui('查看工具结构', 'View tool structure')}</button>` : textDocument(readableContextText(value)) + renderCapturedImages(value, node.source)}${raw}`;
   }
-  return `<div class="cx-reader-title"><div><span class="cx-kicker">${escape(node.group.toUpperCase())}</span><h3>${escape(node.title)}</h3></div><button type="button" data-context-copy="${escape(node.id)}">${ui('复制内容', 'Copy content')}</button></div>${metadata}${node.origin === 'declaration' ? `<p class="cx-notice">${ui('历史请求中的顶层声明，仅作为关联证据展示，不保证仍在当前请求中生效。', 'A top-level declaration from a prior request, shown only as linked evidence; it may no longer apply to this request.')}</p>` : ''}${content}`;
+  return `<div class="cx-reader-title"><div><span class="cx-kicker">${escape(node.group.toUpperCase())}</span><h3>${escape(node.title)}</h3></div><button type="button" data-context-copy="${escape(node.id)}">${ui('复制内容', 'Copy content')}</button></div>${metadata}${declarationSources(context, node)}${node.origin === 'declaration' ? `<p class="cx-notice">${ui('历史请求中的顶层声明，仅作为关联证据展示，不保证仍在当前请求中生效。', 'A top-level declaration from a prior request, shown only as linked evidence; it may no longer apply to this request.')}</p>` : ''}${content}`;
 }
 
 export function renderContextWorkbench(context, { selectedNode = 'overview', group = 'all', query = '', directoryOpen = true } = {}) {
   const nodes = buildContextNodes(context);
   const selected = nodes.find((node) => node.id === selectedNode) || nodes[0];
   const needle = query.trim().toLowerCase();
-  const visible = nodes.filter((node) => !needle || `${node.title} ${node.source || ''} ${readableContextText(node.value)}`.toLowerCase().includes(needle));
+  const visible = nodes.filter((node) => !needle || `${node.title} ${node.root || ''} ${node.source || ''} ${readableContextText(node.value)}`.toLowerCase().includes(needle)
+    || node.locations?.some(location => location.source?.toLowerCase().includes(needle)));
   const requestButtons = context.requests.map((event, index) => {
     const step = context.sequence.entries[index];
+    const metrics = context.requestMetrics.get(event.id);
+    if (!metrics) {
+      return `<button type="button" class="cx-call" disabled><span class="cx-call-index">${String(index + 1).padStart(2, '0')}</span><b>${ui('请求体不可用', 'Request body unavailable')}</b></button>`;
+    }
     const body = event.payload?.request_body || {};
     const input = body.input ?? body.messages;
     const count = Array.isArray(input) ? input.length : input == null ? 0 : 1;
     const phase = requestTransportMode(event);
     const phaseLabel = ui(phase, { '预热 / 设置': 'Prewarm / setup', '引用续接': 'Referenced continuation', '未带续接引用': 'No continuation reference' }[phase] || phase);
-    const metrics = context.requestMetrics.get(event.id);
     const snapshotLabel = metrics.reference_chain_resolved ? ui('上下文输入', 'Context input') : ui('已捕获部分', 'Captured portion');
-    return `<button type="button" class="cx-call" data-context-request="${escape(event.id)}" aria-pressed="${event.id === context.event.id}"><span class="cx-call-index">${String(index + 1).padStart(2, '0')}</span><span><b>${step.setup ? ui('连接预热', 'Connection prewarm') : ui(`生成请求 ${step.generationIndex}`, `Generation request ${step.generationIndex}`)}</b><small>${phaseLabel} · run ${escape(event.runId)}</small>${step.setup ? '' : `<small class="cx-call-context" data-context-items="${metrics.context_input_items}" data-context-characters="${metrics.context_input_characters}">${snapshotLabel} ${metrics.context_input_items} ${ui('项', 'items')} · ${number(metrics.context_input_characters)} ${ui('字符', 'chars')}</small>`}<small class="cx-call-wire" title="${ui('解码后 JSON.stringify(body) 的紧凑 JSON UTF-16 字符数，包含参数和图片编码，不是实际传输字节；不等于完整上下文，字符数不是 token 数。', 'UTF-16 characters in the decoded, compact JSON.stringify(body), including parameters and encoded images, not actual transmitted bytes; not the full context. Characters are not tokens.')}">${ui('本次发送', 'Sent')} ${count} ${ui('项', 'items')} · ${number(size(body))} ${ui('字符', 'chars')}</small></span></button>`;
+    return `<button type="button" class="cx-call" data-context-request="${escape(event.id)}" aria-pressed="${event.id === context.event.id}"><span class="cx-call-index">${String(index + 1).padStart(2, '0')}</span><span><b>${step.setup ? ui('连接预热', 'Connection prewarm') : ui(`生成请求 ${step.generationIndex}`, `Generation request ${step.generationIndex}`)}</b><small>${step.retry ? ui('重试 · ', 'Retry · ') : ''}${phaseLabel} · run ${escape(event.runId)}</small>${step.setup ? '' : `<small class="cx-call-context" data-context-items="${metrics.context_input_items}" data-context-characters="${metrics.context_input_characters}">${snapshotLabel} ${metrics.context_input_items} ${ui('项', 'items')} · ${number(metrics.context_input_characters)} ${ui('字符', 'chars')}</small>`}<small class="cx-call-wire" title="${ui('解码后 JSON.stringify(body) 的紧凑 JSON UTF-16 字符数，包含参数和图片编码，不是实际传输字节；不等于完整上下文，字符数不是 token 数。', 'UTF-16 characters in the decoded, compact JSON.stringify(body), including parameters and encoded images, not actual transmitted bytes; not the full context. Characters are not tokens.')}">${ui('本次发送', 'Sent')} ${count} ${ui('项', 'items')} · ${number(metrics.wire_request_characters)} ${ui('字符', 'chars')}</small></span></button>`;
   }).join('');
   const warning = context.truncated ? ui('捕获已截断，结构不完整。', 'Capture truncated; the structure is incomplete.') : !context.sourceAvailable ? ui('原始网络帧已不在缓存，无法核对捕获完整性。', 'Original wire frame unavailable; capture integrity cannot be verified.') : '';
   const directory = `<aside class="cx-outline"><details class="cx-directory" ${directoryOpen ? 'open' : ''}><summary>${ui('上下文目录', 'Context directory')}</summary><label class="cx-search"><span>${ui('查找名称或内容', 'Find name or content')}</span><input id="contextNodeSearch" type="search" placeholder="${ui('搜索上下文…', 'Search context…')}" value="${escape(query)}" /></label>
     <nav aria-label="${ui('上下文结构', 'Context structure')}">${nodeButton(nodes[0], selected.id)}${nodeButton(nodes.find((node) => node.id === 'json'), selected.id)}${contextGroups().map(([id, title, subtitle]) => {
       const children = visible.filter((node) => node.group === id);
-      const total = nodes.filter((node) => node.group === id && !node.catalog && !node.child && !node.isNamespace).length;
-      return `<details class="cx-group" data-context-directory="${id}" ${group === id || selected.group === id || needle ? 'open' : ''}><summary><button type="button" data-context-group="${id}">${title}</button><b>${total}</b></summary><p>${subtitle}</p>${children.map((node) => nodeButton(node, selected.id)).join('') || `<p>${needle ? ui('无匹配内容', 'No matching content') : ui('没有内联内容', 'No inline content')}</p>`}</details>`;
+      const total = directoryEntries(nodes, id).length;
+      const originals = originalDeclarations(children, id, selected.id);
+      const buttons = children.filter(node => !node.container).map(node => nodeButton(node, selected.id)).join('');
+      return `<details class="cx-group" data-context-directory="${id}" ${group === id || selected.group === id || needle ? 'open' : ''}><summary><button type="button" data-context-group="${id}">${title}</button><b>${total}</b></summary><p>${subtitle}</p>${buttons + originals || `<p>${needle ? ui('无匹配内容', 'No matching content') : ui('没有内联内容', 'No inline content')}</p>`}</details>`;
     }).join('')}${nodeButton(nodes.at(-1), selected.id)}</nav></details></aside>`;
   return { nodes, selected, html: `<div class="cx-workbench">
-    <aside class="cx-navigation" aria-label="${ui('调用与上下文', 'Calls and context')}"><details class="cx-calls" open><summary class="cx-column-title"><span>${ui('网络请求', 'Wire requests')}</span><b>${context.requests.length}</b></summary><p class="cx-call-counts">${ui(`${context.sequence.generation} 次生成请求 · ${context.sequence.prewarm} 次预热`, `${context.sequence.generation} generation requests · ${context.sequence.prewarm} prewarm`)}</p><div class="cx-call-list">${requestButtons}</div></details>${directory}</aside>
-    <section class="cx-context"><header class="cx-request-head"><div><span class="cx-kicker">CONTEXT EXPLORER</span><strong>${context.sequence.selected.setup ? ui('连接预热', 'Connection prewarm') : ui(`生成请求 ${context.sequence.selected.generationIndex} / ${context.sequence.generation}`, `Generation request ${context.sequence.selected.generationIndex} / ${context.sequence.generation}`)} <span>/ ${escape(context.body.model || context.event.payload?.model || ui('未知模型', 'Unknown model'))}</span></strong></div><div class="cx-paging">${context.position > 0 ? `<button type="button" data-context-request="${escape(context.requests[context.position - 1].id)}">${ui('上一调用', 'Previous call')}</button>` : ''}${context.position < context.requests.length - 1 ? `<button type="button" data-context-request="${escape(context.requests[context.position + 1].id)}">${ui('下一调用', 'Next call')}</button>` : ''}<button type="button" data-context-latest="${escape(context.sequence.latest.requestId)}">${ui('最新上下文', 'Latest context')}</button><button type="button" data-context-node="overview">${ui('回到总览', 'Back to overview')}</button></div></header>
+    <aside class="cx-navigation" aria-label="${ui('调用与上下文', 'Calls and context')}"><details class="cx-calls" open><summary class="cx-column-title"><span>${ui('网络请求', 'Wire requests')}</span><b>${context.requests.length}</b></summary><p class="cx-call-counts">${ui(`${context.sequence.generation} 次生成请求 · ${context.sequence.prewarm} 次预热`, `${context.sequence.generation} generation requests · ${context.sequence.prewarm} prewarm`)}${context.sequence.retries ? ui(` · 其中 ${context.sequence.retries} 次重试`, ` · includes ${context.sequence.retries} retries`) : ''}</p><div class="cx-call-list">${requestButtons}</div></details>${directory}</aside>
+    <section class="cx-context"><header class="cx-request-head"><div><span class="cx-kicker">CONTEXT EXPLORER</span><strong>${context.sequence.selected.setup ? ui('连接预热', 'Connection prewarm') : ui(`生成请求 ${context.sequence.selected.generationIndex} / ${context.sequence.generation}`, `Generation request ${context.sequence.selected.generationIndex} / ${context.sequence.generation}`)} <span>/ ${escape(context.body.model || context.event.payload?.model || ui('未知模型', 'Unknown model'))}</span></strong></div><div class="cx-paging">${context.position > 0 ? `<button type="button" ${requestTarget(context, context.requests[context.position - 1].id)}>${ui('上一调用', 'Previous call')}</button>` : ''}${context.position < context.requests.length - 1 ? `<button type="button" ${requestTarget(context, context.requests[context.position + 1].id)}>${ui('下一调用', 'Next call')}</button>` : ''}<button type="button" ${requestTarget(context, context.sequence.latest.requestId, 'latest')}>${ui('最新上下文', 'Latest context')}</button><button type="button" data-context-node="overview">${ui('回到总览', 'Back to overview')}</button></div></header>
     <nav class="cx-scope" aria-label="${ui('上下文观察范围', 'Context inspection scope')}"><button type="button" data-context-scope="linked" aria-pressed="${context.scope === 'linked'}">${ui('会话上下文', 'Session context')}</button><button type="button" data-context-scope="sent" aria-pressed="${context.scope !== 'linked'}">${ui('原始请求', 'Wire request')} · ${context.sentInput.length}</button><button type="button" data-context-node="history" aria-pressed="${selected.id === 'history'}">${ui('会话请求历史', 'Session request history')}</button><button type="button" data-context-node="harness" aria-pressed="${selected.id === 'harness'}">${ui('工具执行链路', 'Tool execution trace')} · ${context.chain.calls.length}</button><div class="cx-json-actions"><button type="button" data-context-node="json" aria-pressed="${selected.id === 'json'}">${context.scope === 'linked' ? ui('上下文 JSON', 'Context JSON') : ui('请求 JSON', 'Request JSON')}</button><button type="button" data-context-json="copy" aria-label="${context.scope === 'linked' ? ui('复制当前调用的上下文 JSON', 'Copy context JSON for this call') : ui('复制本次原始请求 JSON', 'Copy this raw request JSON')}">${context.scope === 'linked' ? ui('复制当前快照', 'Copy current snapshot') : ui('复制本次 JSON', 'Copy request JSON')}</button></div></nav>
     <p class="cx-copy-status" role="status" aria-live="polite"></p>
     ${renderCoverage(context)}
