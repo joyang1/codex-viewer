@@ -73,6 +73,32 @@ test('catalog slash variants stay on ChatGPT; explicit API and key routes stay o
   assert.equal(resolveProxyTarget('/_cv/13/v1/models/', options).origin, options.openAiOrigin);
 });
 
+test('standalone web.run uses the Codex provider root without becoming a model request', async t => {
+  const input = '{"search_query":[{"q":"weather"}]}';
+  const received = [];
+  const origin = await listen(t, http.createServer(async (req, res) => {
+    const body = [];
+    for await (const chunk of req) body.push(chunk);
+    received.push([req.method, req.url, Buffer.concat(body).toString()]);
+    res.writeHead(req.url === '/backend-api/codex/alpha/search?client=fixture' ? 200 : 404);
+    res.end('{"results":[]}');
+  }));
+  const { url, events, statuses } = await viewer(t, origin);
+  const response = await fetch(url + '/alpha/search?client=fixture', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: input
+  });
+  assert.deepEqual(received, [['POST', '/backend-api/codex/alpha/search?client=fixture', input]]);
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), '{"results":[]}');
+  assert.deepEqual(events, []);
+  assert.deepEqual(statuses, []);
+  assert.equal(resolveProxyTarget('/alpha/search/').path, '/backend-api/codex/alpha/search/');
+  assert.equal(resolveProxyTarget('/_cv/13/alpha/search', { headers: { authorization: 'Bearer sk-fixture' } }).url,
+    'https://api.openai.com/v1/alpha/search');
+  assert.equal(resolveProxyTarget('/_cv/13/mcp/alpha/search').path, '/backend-api/mcp/alpha/search');
+  assert.equal(resolveProxyTarget('/_cv/13/alpha/search-other').path, '/backend-api/alpha/search-other');
+});
+
 test('MCP paths containing inference names are forwarded without captures or health changes', async t => {
   const origin = await listen(t, http.createServer((req, res) => {
     res.writeHead(403);

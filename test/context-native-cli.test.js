@@ -6,11 +6,73 @@ import os from 'node:os';
 import path from 'node:path';
 import { once } from 'node:events';
 import { spawn } from 'node:child_process';
+import { WebSocketServer } from 'ws';
 import { DirectBackendProxy } from '../src/live/direct-proxy.js';
 import { deriveModelTraceEvents } from '../src/live-server.js';
 import { inspectRequestContext } from '../public/context-inspector.js';
 
 const cli = process.env.CONTEXT_NATIVE_CLI;
+
+test('native built-in provider uses the viewer override without a custom model provider', { skip: !cli, timeout: 30000 }, async t => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'cv-builtin-'));
+  const events = [];
+  const received = [];
+  let seq = 0;
+  const upstream = http.createServer((_req, res) => { res.writeHead(404); res.end(); });
+  const sockets = new WebSocketServer({ server: upstream });
+  sockets.on('connection', (socket, req) => socket.on('message', bytes => {
+    const input = JSON.parse(bytes.toString());
+    received.push({ url: req.url, input });
+    const item = { type: 'message', id: 'msg_fixture', role: 'assistant', status: 'completed',
+      content: [{ type: 'output_text', text: 'Fixture complete.', annotations: [] }] };
+    const response = { id: 'resp_' + received.length, model: input.model, status: 'completed',
+      output: input.generate === false ? [] : [item], usage: { input_tokens: 30, output_tokens: 3, total_tokens: 33 } };
+    const send = event => socket.send(JSON.stringify(event));
+    send({ type: 'response.created', response: { ...response, status: 'in_progress', output: [] } });
+    if (response.output.length) {
+      send({ type: 'response.output_item.added', output_index: 0, item });
+      send({ type: 'response.output_item.done', output_index: 0, item });
+    }
+    send({ type: 'response.completed', response });
+  }));
+  upstream.listen(0, '127.0.0.1');
+  await once(upstream, 'listening');
+  const origin = 'http://127.0.0.1:' + upstream.address().port;
+  const proxy = new DirectBackendProxy({ port: 0, openAiOrigin: origin, chatgptOrigin: origin,
+    onEvent: event => events.push(event, ...deriveModelTraceEvents(event, { runId: event.runId, nextSeq: () => ++seq })) });
+  t.after(async () => {
+    for (const socket of sockets.clients) socket.terminate();
+    sockets.close();
+    await proxy.stop();
+    upstream.closeAllConnections();
+    await new Promise(resolve => upstream.close(resolve));
+    await fs.rm(home, { recursive: true, force: true });
+  });
+  await proxy.start();
+  const child = spawn(cli, ['-c', 'openai_base_url="' + proxy.baseUrl() + '/_cv/7"', 'exec', '--json',
+    '--skip-git-repo-check', '--ignore-user-config', '-c', 'features.plugins=false', '-c', 'approval_policy="never"',
+    '-c', 'sandbox_mode="read-only"', '-m', 'gpt-5.4', '--', 'Say fixture complete.'], {
+    cwd: home, timeout: 18000, stdio: ['ignore', 'pipe', 'pipe'],
+    env: { PATH: process.env.PATH, HOME: home, CODEX_HOME: home, CODEX_API_KEY: 'fixture-only',
+      OPENAI_API_KEY: 'fixture-only', NO_PROXY: '127.0.0.1,localhost', HTTPS_PROXY: 'http://127.0.0.1:1' }
+  });
+  let stdout = '', stderr = '';
+  child.stdout.on('data', bytes => { stdout += bytes; });
+  child.stderr.on('data', bytes => { stderr += bytes; });
+  const [code] = await once(child, 'close');
+  assert.equal(code, 0, 'Requests: ' + received.length + ' ' + stderr.slice(-500) + stdout.slice(-500));
+  assert.match(stdout, /Fixture complete/);
+  const requests = events.filter(e => e.type === 'model.request');
+  assert.ok(requests.some(e => e.payload.request_body.generate !== false));
+  assert.equal(requests.length, received.length);
+  for (const [index, request] of requests.entries()) {
+    assert.equal(request.runId, 7);
+    assert.equal(received[index].url, '/backend-api/codex/responses');
+    assert.deepEqual(inspectRequestContext(events, request.id).body, received[index].input);
+  }
+  t.diagnostic('Built-in provider: verified JSON for ' + requests.length + ' WebSocket request(s).');
+});
+
 for (const compact of [false, true]) test(`real native CLI, isolated local model: two turns with ${compact ? 'native auto-compaction' : 'tool results'} cross the proxy unchanged`, { skip: !cli, timeout: 120000 }, async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cv-real-cli-'));
   const home = path.join(root, 'home');

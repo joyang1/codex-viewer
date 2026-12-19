@@ -2,12 +2,16 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import fs from 'node:fs/promises';
 import http from 'node:http';
+import zlib from 'node:zlib';
+import { createRequire } from 'node:module';
+import { WebSocketServer } from 'ws';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { inspectRequestContext } from '../public/context-inspector.js';
-import { contextSelectionId, conversationTraceEvents, previousTurnContext } from '../public/conversation-trace.js';
+import { contextSelectionId, conversationTraceEvents, previousTurnContext, sameRunPreview, missingCaptureReason } from '../public/conversation-trace.js';
+import { parseCodexConfigDefaults } from '../src/live-server.js';
 import { injectCodexBaseUrl } from '../src/live/direct-proxy.js';
 
 const thread = '01234567-89ab-cdef-0123-456789abcdef';
@@ -21,6 +25,41 @@ const request = {
   }
 };
 const usage = { id: 'usage', runId: 1, type: 'native.context', payload: { thread_id: thread, used_tokens: 321 } };
+
+test('explicit default ChatGPT endpoint is still captured, custom endpoints remain untouched', () => {
+  for (const base of ['https://chatgpt.com/backend-api/codex', 'https://chatgpt.com/backend-api/codex/']) {
+    assert.ok(!parseCodexConfigDefaults('openai_base_url = "' + base + '"').custom_inference);
+  }
+  for (const base of ['http://localhost:1234/v1', 'https://chatgpt.com/backend-api/codex/custom', 'https://other.example']) {
+    assert.ok(parseCodexConfigDefaults("openai_base_url = '" + base + "'").custom_inference);
+  }
+});
+
+test('capture diagnostics distinguish no traffic, bypass, unknown format and decoding errors', () => {
+  assert.equal(missingCaptureReason([], undefined), 'missing');
+  const start = { type: 'session.request', runId: 1, payload: { mode: 'native-new', injected_base_urls: null } };
+  const done = { type: 'turn.completed', runId: 1 };
+  const raw = { type: 'network.request', runId: 1 };
+  assert.equal(missingCaptureReason([start, done], done), 'bypass');
+  assert.equal(missingCaptureReason([{ ...start, payload: {} }, done], done), 'noTraffic');
+  assert.equal(missingCaptureReason([start, raw, done], done), 'unrecognized');
+  assert.equal(missingCaptureReason([start, { ...raw, body_decode_error: 'zstd' }, done], done), 'decode');
+  assert.equal(missingCaptureReason([start, { ...raw, body_json_truncated: true }, done], done), 'truncated');
+});
+
+test('a navigation preview respects submission, thread, bad input and warmup boundaries', () => {
+  const start = { id: 'start', type: 'session.request', runId: 1, payload: { thread_id: thread } };
+  const warm = { ...request, id: 'warm', payload: { request_body: { generate: false } } };
+  assert.equal(sameRunPreview([start, warm, request], start.id), request);
+  assert.equal(inspectRequestContext([start, request], start.id), null);
+  assert.equal(sameRunPreview([start, warm], start.id), null);
+  assert.equal(sameRunPreview([start, { ...start, id: 'later' }, request], start.id), null);
+  assert.equal(sameRunPreview([start, { ...request, thread_id: 'other' }], start.id), null);
+  assert.equal(sameRunPreview([start, request].map(e => ({ ...e, runId: 0 })), start.id), null);
+  const bad = { id: 'bad', type: 'network.request', runId: 1, body_decode_error: 'invalid' };
+  assert.equal(sameRunPreview([start, bad, request], start.id), null);
+  assert.equal(sameRunPreview([start, request, bad, usage], usage.id), null);
+});
 
 test('a native token_count keeps an untagged request only with unambiguous run ownership', () => {
   const start = { id: 'start', type: 'thread.started', runId: 1, payload: { thread_id: thread } };
@@ -102,7 +141,7 @@ test('the specified CLI executable receives the proxy override, not unrelated co
 
 const playwright = process.env.I18N_PLAYWRIGHT_PATH;
 test(
-  'workspace: inspect real HTTP capture after delayed rollout usage, reload and resume',
+  'workspace: inspect compressed HTTP and binary WebSocket capture after delayed usage, reload and resume',
   {
     skip: !playwright,
     timeout: 50000
@@ -113,7 +152,15 @@ test(
     const sessions = path.join(root, 'sessions');
     const configPath = path.join(root, 'config.toml');
     const bin = path.join(root, 'codex');
+    const reply = [
+      '## 阅读结果', '', '> **摘要**：已完成核对。', '',
+      '| 指标 | 结果 |', '| --- | --- |', '| 状态 | 通过 |', '',
+      '1. 检查输入', '   - 读取 `input`', '',
+      '```js', 'const ok = true;', '```', '',
+      '<img src=x onerror=alert(1)> ![external](https://example.invalid/a.png)'
+    ].join('\n');
     const requests = [];
+    const routes = [];
     let releaseResume;
     const resumeGate = new Promise(resolve => { releaseResume = resolve; });
     const upstream = http.createServer(async (req, res) => {
@@ -124,13 +171,23 @@ test(
       }
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
-      requests.push(JSON.parse(Buffer.concat(chunks).toString()));
+      routes.push([req.url, req.headers['content-encoding']]);
+      const decoder = req.headers['content-encoding'] === 'zstd' ? zlib.zstdDecompressSync : zlib.gunzipSync;
+      requests.push(JSON.parse(decoder(Buffer.concat(chunks)).toString()));
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ id: 'resp_' + requests.length, status: 'completed', output: [] }));
     });
+    const sockets = new WebSocketServer({ server: upstream });
+    sockets.on('connection', (ws, req) => ws.on('message', (data, binary) => {
+      routes.push([req.url, binary ? 'binary' : 'text']);
+      requests.push(JSON.parse(data.toString()));
+      ws.send(JSON.stringify({ type: 'response.completed', response: { id: 'resp_2', status: 'completed', output: [] } }));
+    }));
     let browser, service;
     t.after(async () => {
       releaseResume();
+      for (const socket of sockets.clients) socket.terminate();
+      sockets.close();
       await browser?.close();
       if (service) {
         service.stopRunner();
@@ -159,13 +216,28 @@ test(
         'emit({type:"turn.started"});',
         'const base=JSON.parse(process.argv.find(x=>x.startsWith("openai_base_url=")).split("=")[1]);',
         'if(new URL(base).hostname!=="127.0.0.1") throw Error("Fixture only uses loopback");',
-        'const body={model:"fixture",instructions:"Use the supplied source.",tools:[{type:"function",name:"read_file"}],input:[',
+        'const body={model:"fixture",instructions:"Use the supplied source.",tools:[{type:"function",name:"read_file"},{type:"function",name:"mcp__docs__search"}],input:[',
         ' {role:"developer",content:"<skills_instructions>\\n- pdf: Inspect documents\\n</skills_instructions>"},',
         ' {role:"user",content:process.argv.at(-1)}]};',
-        'const ready = process.argv.includes("resume") ? fetch("' + origin + '/wait-for-inspector") : Promise.resolve();',
-        'ready.then(()=>fetch(base+"/responses",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}))',
-        '.then(r=>r.json()).then(()=>{',
-        ' emit({type:"item.completed",item:{type:"agent_message",text:"Local reply"}});',
+        'async function send() {',
+        ' if (!process.argv.includes("resume")) {',
+        '   const z=require("node:zlib");',
+        '   const encoding=z.zstdCompressSync ? "zstd" : "gzip";',
+        '   const bytes=(z.zstdCompressSync||z.gzipSync)(JSON.stringify(body));',
+        '   const r=await fetch(base+"/responses",{method:"POST",headers:{"Content-Type":"application/json","Content-Encoding":encoding},body:bytes});',
+        '   return r.json();',
+        ' }',
+        ' await fetch("' + origin + '/wait-for-inspector");',
+        ' const WebSocket=require(' + JSON.stringify(createRequire(import.meta.url).resolve('ws')) + ');',
+        ' return new Promise((resolve,reject)=>{',
+        '   const ws=new WebSocket(base.replace("http:", "ws:")+"/responses");',
+        '   ws.on("error",reject);',
+        '   ws.once("open",()=>ws.send(Buffer.from(JSON.stringify({type:"response.create",...body}))));',
+        '   ws.once("message",()=>{ws.close(); resolve()});',
+        ' });',
+        '}',
+        'send().then(()=>{',
+        ' emit({type:"item.completed",item:{type:"agent_message",text:' + JSON.stringify(reply) + '}});',
         ' emit({type:"turn.completed",usage:{input_tokens:300,output_tokens:21}});',
         '});'
       ].join('\n'),
@@ -190,6 +262,8 @@ test(
     for (const resource of [
       '/vendor/xterm/lib/xterm.mjs',
       '/vendor/xterm-addon-fit/lib/addon-fit.mjs',
+      '/vendor/markdown-it.mjs',
+      '/vendor/tokenizer/encoding/o200k_base.js',
       '/vendor/xterm/css/xterm.css'
     ]) {
       const asset = await fetch(url + resource);
@@ -239,12 +313,25 @@ test(
     };
     await page.goto(url);
     await page.waitForFunction(() => document.querySelector('#workspaceGuard').dataset.state === 'ready');
+    const checkUsage = async () => {
+      await page.locator('#contextWindow > summary').click();
+      await page.waitForFunction(() => document.querySelectorAll('.context-usage-tokens[data-count]').length === 5);
+      const tokens = await page.locator('.context-usage-tokens').evaluateAll(items => items.map(item => Number(item.dataset.count)));
+      assert.ok(tokens.every(n => n > 0), JSON.stringify(tokens));
+      if (process.env.UI_SCREENSHOT_DIR) {
+        await page.screenshot({ path: path.join(process.env.UI_SCREENSHOT_DIR, 'workspace-usage.png') });
+      }
+      await page.keyboard.press('Escape');
+      return tokens;
+    };
     let previousId;
+    let previousUsage;
     for (let i = 1; i <= 2; i++) {
-      await page.locator('#task').fill('Read section ' + i);
+      await page.locator('#task').fill('请阅读 **第 ' + i + ' 节**' + (i === 2 ? '，并列出其中的重要结论。' : ''));
       await page.locator('#runTask').click();
       if (i === 2) {
         await page.waitForFunction(() => document.querySelector('.pending [data-tool-activity-run="2"]'));
+        assert.deepEqual(await checkUsage(), previousUsage);
         await trace.click();
         await check(previousId, requests[0]);
         assert.equal(requests.length, 1);
@@ -294,6 +381,7 @@ test(
         requests
       );
       assert.equal(requests.length, i);
+      assert.deepEqual(routes.at(-1), ['/backend-api/codex/responses', i === 2 ? 'binary' : zlib.zstdCompressSync ? 'zstd' : 'gzip']);
       assert.equal(snapshot.events.at(-1).type, 'native.context');
       await page.waitForFunction(
         (n) => document.querySelector('#contextWindowValue').textContent.includes(String(n)),
@@ -309,6 +397,10 @@ test(
         const name = i === 1 ? 'trace-after-usage.png' : 'trace-next-query.png';
         await page.screenshot({ path: path.join(process.env.UI_SCREENSHOT_DIR, name) });
       }
+      await page.locator('[data-view-tab="timeline"]').click();
+      await page.locator('#traceSearch').fill('session.request');
+      await page.locator('.event-item').filter({ has: page.locator('.event-type', { hasText: 'session.request' }) }).last().click();
+      await check(captured.at(-1).id, requests.at(-1));
       await page.locator('[data-view-tab="timeline"]').click();
       await page.locator('#traceSearch').fill('model.request');
       await page
@@ -332,6 +424,16 @@ test(
       await check(captured.at(-1).id, requests.at(-1));
       await page.locator('#traceSessionScope').selectOption('conversation');
       await workspace.click();
+      const answer = page.locator('.role-assistant .conversation-bubble-text').last();
+      for (const selector of ['blockquote strong', 'table tbody td', 'ol ul code', 'pre code.language-js']) {
+        assert.ok(await answer.locator(selector).count(), selector);
+      }
+      assert.equal(await answer.locator('img').count(), 0);
+      assert.equal(await page.locator('.role-user strong').last().textContent(), '第 ' + i + ' 节');
+      const currentUsage = await checkUsage();
+      if (i === 2) assert.ok(currentUsage[2] > previousUsage[2]);
+      previousUsage = currentUsage;
+      t.diagnostic('Five local token counts in turn ' + i + ': ' + previousUsage.join(', '));
     }
     assert.deepEqual(errors, []);
   }

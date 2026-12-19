@@ -26,6 +26,15 @@ npx @tommyyang94/codex-viewer --port 3789
 
 *一次用户提问，两次生成请求，一次连接预热。所有截图均使用模拟数据。*
 
+## 0.1.5 更新
+
+- **上下文分层。** 权限策略、Agent 角色和工具注册表从 System Prompt 中独立出来。每条注册记录都能定位到对应的原始输入。
+- **Token 构成。** 分别查看 System Prompt、Tools、Conversation、MCP 和 Skills 的本地 Token 估算值，也可以切换为字符数。
+- **请求追踪。** 选中任务事件时，可以预览同一次运行中实际捕获的模型请求，并明确标明预览来源。支持解析压缩 HTTP 请求和二进制 WebSocket JSON。
+- **对话和搜索。** 流式回复与历史消息都能渲染 Markdown 表格、列表和代码块。修复了 Codex 独立联网搜索的转发路径。
+
+升级时先停止旧服务，再运行 `npx @tommyyang94/codex-viewer@0.1.5 --port 3789`，刷新浏览器页面。
+
 ## 快速开始
 
 建议使用 Node.js 20 或更高版本（发布工作流使用 Node.js 24）。请先安装 Codex CLI 并完成登录，确认终端能运行 `codex --version`。除了 `npx`，也可以全局安装：
@@ -72,7 +81,11 @@ npm install -g --prefix "$HOME/.local" @tommyyang94/codex-viewer@latest
 | **会话上下文** | 之前的三条输入 + 上次模型输出的两次工具调用 + 本次回传的两条工具结果，共**七项输入**。本次回答不属于它自己的输入。 |
 | **会话请求历史** | 截至所选请求的捕获记录，包括预热、可能发生的重试，以及压缩前的请求。 |
 
-每个编号色块对应一个输入项，点击可查看原文。色块不代表 token 占比。**System Prompt** 展示顶层 `instructions` 和 system/developer 消息；**Skills** 定位原文中带有技能标签或 Markdown 标题的区段，不代表技能已经执行；**Tools** 展示工具定义、命名空间和 `additional_tools`。不会把历史请求里的顶层声明累计为本次生效配置。
+每个编号色块对应一个原始输入项，不代表 token 占比。目录把 **System Prompt**（基础指令与其他指令）、**Skills**、**权限策略**（沙箱和审批）与 **Agent Harness**（角色与协作模式）分开显示。一条开发者消息可以包含多个区段，输入序列和 JSON 仍保留完整消息。
+
+**工具注册表**按输入顺序展示延迟加载的工具目录和命名空间变化。点击一条记录可查看来源请求和完整输入。比如同一个命名空间先注册、再移除、再注册，会保留三次变化。**Tools** 展示工具定义和 `additional_tools`，**工具调用 / 回传** 展示执行记录。工具声明不代表工具已执行或当前仍然可用。
+
+![工具注册表：按输入顺序查看命名空间的注册、移除和重新注册](./screenshots/registry-zh-CN.png)
 
 选择较早的请求可以固定查看位置，点**本轮变化**对比相邻请求，点**最新上下文**恢复自动跟随。`generate: false` 的预热不计入生成次数。一次生成请求只代表一次尝试，不一定得到成功回答，也不等于一整个用户轮次。
 
@@ -116,9 +129,9 @@ npm install -g --prefix "$HOME/.local" @tommyyang94/codex-viewer@latest
 - **Codex 原生报告**：直接使用会话的 `last_token_usage` 和 `model_context_window`，优先于本地估算，不重复扣除预留空间。
 - **本地估算**：用量取最近一次响应，尚无响应时显示 `?`。窗口大小优先读取 [config.toml](https://developers.openai.com/codex/config-reference/) 顶层的 `model_context_window`，不超过模型已知的上限。未配置时使用模型缓存中的窗口大小。如果缓存提供了[可用比例](https://github.com/openai/codex/blob/main/codex-rs/protocol/src/openai_models.rs)，再按该比例折算一次。下图以 GPT-6.2-Sol 为例，500k × 95% = 475k。
 
-<img src="./screenshots/usage-zh-CN.png" width="390" alt="上下文窗口：分别显示 token 占用和输入字符构成">
+<img src="./screenshots/usage-zh-CN.png" width="390" alt="上下文窗口：上方为窗口用量，下方为五类输入的 Token 估算">
 
-彩色条展示**输入字符构成，不是分类 token 用量**。Skills 片段会从所属原文中扣除，避免重复计数。MCP 只统计可识别的工具定义，工具调用与回传计入对话。图片、音频和加密内容不按字符数猜测 token 用量。
+彩色条展示**最近一次捕获的输入中，各类内容的 Token 估算值**。点「查看字符」可切换统计方式。浏览器使用 `o200k_base` 在本地对可见文本和工具定义的紧凑 JSON 分词。百分比以这些输入为分母，不代表整个窗口或计费用量。Skills 片段只计一次，MCP 只统计可识别的工具定义，工具调用与回传计入 Conversation。媒体和加密内容不参与估算，合计可能与 Codex 报告的用量不同。
 
 ### 如何读捕获统计
 
@@ -130,7 +143,7 @@ npm install -g --prefix "$HOME/.local" @tommyyang94/codex-viewer@latest
 
 - **续接和压缩。** 只沿捕获到的响应 ID 关联历史。遇到全量重发或压缩后的新基线，以 Codex 发来的输入为准。压缩前的内容保留在请求历史中，不追加到新输入。需要手动压缩时，请在原生 Codex 中使用 `/compact`。
 - **缺失内容。** 未捕获的前序请求、服务端隐藏状态和加密推理内容无法还原。缺失引用和截断会明确提示。关联成功不意味着所有原始网络帧都还在。
-- **传输方式。** 代理转发 HTTP、SSE 和 WebSocket 载荷，不把消息列表拼成文本，也不把 WebSocket 转成 SSE。压缩的 HTTP 内容只在观测副本中解码，Zstd 需要运行时支持。`session.request` 是任务元数据，`model.request` 通过 `source_event_id` 关联原始事件。
+- **传输方式。** 代理转发 HTTP、SSE 和 WebSocket 载荷，不把消息列表拼成文本，也不把 WebSocket 转成 SSE。压缩的 HTTP 内容只在观测副本中解码；运行时没有原生 Zstd 支持时，可在大小限制内解码单帧数据。`session.request` 是任务元数据，`model.request` 通过 `source_event_id` 关联原始事件。
 - **留存策略。** 默认存档为启动项目下的 `.codex-viewer/capture-<port>.json`。重启只恢复观测数据，不会重启任务。优先省略流式增量和辅助事件，因此长会话可能超过事件软预算。新增事件和淘汰记录写入旁边的 `.json.journal`。备份时请先停止服务，**同时保留两个文件**。异常退出可能丢失最近尚未写入的事件。容量上限按保留事件的 JSON 字节数计算，不是内存或合并存档时的磁盘占用峰值。达到上限会从最旧的事件开始淘汰，包括上下文证据，页面会提示缺失数量。
 
 ### 网络排查

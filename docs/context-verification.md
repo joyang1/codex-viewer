@@ -104,11 +104,11 @@ The updated list shows both measurements instead of comparing unlike scopes.
 npm test
 ```
 
-Optional tests use installed local tools, never an online model:
+The release workflow also runs browser tests with Chrome and the locked Playwright dependency. To reproduce locally, use the following commands. The native CLI checks use a local test upstream, never an online model:
 
 ```sh
 CONTEXT_NATIVE_CLI=/absolute/path/to/codex node --test test/context-native-cli.test.js
-I18N_PLAYWRIGHT_PATH=/absolute/path/to/playwright/index.mjs node --test test/context-ui.test.js test/i18n.test.js
+I18N_PLAYWRIGHT_PATH="$PWD/node_modules/playwright-core/index.mjs" node --test test/context-ui.test.js test/trace-workspace.test.js test/i18n.test.js
 CONTEXT_NATIVE_CLI=/absolute/path/to/codex I18N_PLAYWRIGHT_PATH=/absolute/path/to/playwright/index.mjs node --test test/native-image.test.js test/native-image-ui.test.js
 ```
 

@@ -4,6 +4,7 @@
 
 import { Buffer } from 'node:buffer';
 import zlib from 'node:zlib';
+import { decodeZstdFrame } from './zstd.js';
 import { isTextContentType, safeJsonParse, truncateText, toSafeText, maybeJsonText } from './utils.js';
 import { extractMessageBody, extractUsage } from './message-extractor.js';
 
@@ -81,7 +82,7 @@ export function enrichSerializedBody(serializedBody, headers, { maxJsonBytes = 2
     try {
       if (encodings.length > 4) throw new Error('Too many Content-Encoding layers');
       let decoded = Buffer.from(serializedBody.body_base64, 'base64');
-      const decoders = { gzip: zlib.gunzipSync, br: zlib.brotliDecompressSync, deflate: zlib.inflateSync, zstd: zlib.zstdDecompressSync };
+      const decoders = { gzip: zlib.gunzipSync, br: zlib.brotliDecompressSync, deflate: zlib.inflateSync, zstd: zlib.zstdDecompressSync ?? decodeZstdFrame };
       for (const encoding of encodings.reverse()) {
         if (!Object.hasOwn(decoders, encoding) || typeof decoders[encoding] !== 'function') throw new Error(`Unsupported Content-Encoding ${encoding} in this Node.js runtime`);
         decoded = decoders[encoding](decoded, { maxOutputLength: Math.max(1, maxJsonBytes) });
@@ -94,7 +95,17 @@ export function enrichSerializedBody(serializedBody, headers, { maxJsonBytes = 2
         body_decode_error: error.message, body_preview: null, message_body: null, usage: null };
     }
   }
-  const bodyText = serializedBody?.body_text;
+  let bodyText = serializedBody?.body_text;
+  if (bodyText == null && !encodings.length && serializedBody?.body_base64 && !serializedBody.body_truncated) {
+    const bytes = Buffer.from(serializedBody.body_base64, 'base64');
+    if (/^\s*\{/.test(bytes.toString('latin1', 0, 64))) {
+      try {
+        bodyText = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+      } catch {
+        // Preserve opaque binary frames as bytes only.
+      }
+    }
+  }
   const contentType = headers?.['content-type'] || '';
 
   if (typeof bodyText !== 'string') {
@@ -173,7 +184,7 @@ export function enrichWsFrame(data, isBinary, maxBytes, maxJsonBytes) {
   const clipped = buffer.length > maxBytes ? buffer.subarray(0, maxBytes) : buffer;
 
   if (isBinary) {
-    return {
+    const wire = {
       body_text: null,
       body_base64: clipped.toString('base64'),
       body_bytes: buffer.length,
@@ -184,6 +195,10 @@ export function enrichWsFrame(data, isBinary, maxBytes, maxJsonBytes) {
       body_preview: null,
       message_body: null
     };
+    const parsed = enrichSerializedBody(wire, {}, { maxJsonBytes });
+    const type = parsed.body_json?.type;
+    return (typeof type === 'string' && (type.startsWith('response.') || type === 'error')) || parsed.body_json_truncated
+      ? parsed : wire;
   }
 
   const bodyText = toSafeText(clipped);

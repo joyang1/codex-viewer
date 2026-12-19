@@ -28,10 +28,13 @@ export function resolveProxyTarget(
 
   const models = pathname === '/models' || pathname === '/models/';
   const catalog = models && (tagged || url.searchParams.has('client_version') || headers['chatgpt-account-id']);
-  if ((isCodexResponsesPath(pathname) || models) && /^Bearer sk-/i.test(headers.authorization || '')) {
+  // Codex web.run posts alpha/search relative to the same provider as responses.
+  const search = pathname === '/alpha/search' || pathname === '/alpha/search/';
+  const providerPath = isCodexResponsesPath(pathname) || search;
+  if ((providerPath || models) && /^Bearer sk-/i.test(headers.authorization || '')) {
     origin = String(openAiOrigin).replace(/\/$/, '');
     mappedPath = '/v1' + pathname;
-  } else if (isCodexResponsesPath(pathname) || catalog || pathname === '/compact' || pathname === '/compact/') {
+  } else if (providerPath || catalog || pathname === '/compact' || pathname === '/compact/') {
     mappedPath = `/backend-api/codex${pathname}`;
   } else if (isOpenAiApiPath(pathname)) {
     origin = String(openAiOrigin || DEFAULT_OPENAI_ORIGIN).replace(/\/$/, '');

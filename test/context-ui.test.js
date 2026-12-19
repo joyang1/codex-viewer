@@ -3,10 +3,12 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
+import { countTokens } from 'gpt-tokenizer/encoding/o200k_base';
+import { projectEvent } from '../src/live/event-delivery.js';
 
 const browserModule = process.env.I18N_PLAYWRIGHT_PATH;
 const cwd = '/tmp/context-ui-fixture';
-const text = 'Reading **PDF page 15** with `pdftotext`.\n\n- Captured text\n\n```js\nconst page = 15;\n```\n\n[Source](https://example.com)';
+const text = 'Reading **PDF page 15** with `pdftotext`.\n\n- Captured text\n  - **Details**\n\n```js\nconst page = 15;\n```\n\n[Source](https://example.com)\n\n> Note\n\n| Page |\n| --- |\n| 15 |\n\n[bad](javascript:alert(1))';
 const metadata = { thread_id: 'fixture-thread', turn_id: 'fixture-turn' };
 const req = (id, input, extra = {}) => ({ id, runId: 42, type: 'model.request', category: 'request', payload: {
   source_event_id: `wire-${id}`, transport_request_id: 'fixture-socket',
@@ -51,6 +53,8 @@ test('context browser: streaming contrast, native request navigation and live fo
     }
     const file = path.startsWith('/vendor/xterm-addon-fit/') ? `../node_modules/@xterm/addon-fit/${path.slice('/vendor/xterm-addon-fit/'.length)}`
       : path.startsWith('/vendor/xterm/') ? `../node_modules/@xterm/xterm/${path.slice('/vendor/xterm/'.length)}`
+      : path === '/vendor/markdown-it.mjs' ? '../node_modules/markdown-it/dist/browser/markdown-it.esm.min.mjs'
+      : path.startsWith('/vendor/tokenizer/') ? '../node_modules/gpt-tokenizer/esm/' + path.slice('/vendor/tokenizer/'.length)
         : `../public${path === '/' ? '/index.html' : path}`;
     try {
       return await route.fulfill({ body: await readFile(new URL(file, import.meta.url)), contentType: /\.m?js$/.test(file) ? 'text/javascript' : file.endsWith('.css') ? 'text/css' : file.endsWith('.png') ? 'image/png' : 'text/html' });
@@ -246,7 +250,12 @@ test('context browser: streaming contrast, native request navigation and live fo
       const placeholder = await contrast('.role-pending .conversation-bubble-text');
       assert.ok(placeholder.ratio >= 4.5, JSON.stringify(placeholder));
       await emit({ id: 'delta', runId: 42, type: 'model.response.delta', category: 'response', payload: { item_id: 'reply', delta: text } });
-      await page.locator('.role-pending strong').waitFor();
+      await page.locator('.role-pending p strong').waitFor();
+      assert.equal(await page.locator('.role-pending p strong').textContent(), 'PDF page 15');
+      assert.equal(await page.locator('.role-pending table td').textContent(), '15');
+      assert.equal(await page.locator('.role-pending ul ul strong').textContent(), 'Details');
+      assert.equal(await page.locator('.role-pending blockquote p').textContent(), 'Note');
+      assert.equal(await page.locator('.role-pending a').count(), 1);
       assert.equal(await page.locator('.role-pending.conversation-bubble .conversation-bubble-placeholder').count(), 0);
       for (const scheme of ['light', 'dark']) {
         await page.emulateMedia({ colorScheme: scheme });
@@ -446,14 +455,22 @@ test('context browser: streaming contrast, native request navigation and live fo
       await emit(response);
       await page.locator('.app-tab[data-app-tab="input"]').click();
       await page.locator('#contextWindow > summary').click();
-      await page.locator('.context-usage-legend li[data-category="skills"] .context-usage-chars').waitFor();
+      await page.locator('.context-usage-legend li[data-category="skills"] .context-usage-tokens[data-count]').waitFor();
       assert.equal(await page.locator('#contextWindowPercent').textContent(), '65.0%');
+      assert.match(await page.locator('.context-usage-caption').textContent(), /Token 估算/);
+      const expected = ['Base instruction. ', JSON.stringify(request.payload.request_body.tools[0]), 'Read the PDF',
+        JSON.stringify(request.payload.request_body.tools[1]), '<skills_instructions>Use the PDF skill.</skills_instructions>'].map(s => countTokens(s));
+      assert.deepEqual(await page.locator('.context-usage-tokens').allTextContents(), expected.map(String));
+      const total = expected.reduce((sum, n) => sum + n);
+      assert.deepEqual(await page.locator('.context-usage-share').allTextContents(), expected.map(n => (100 * n / total).toFixed(1) + '%'));
+      await page.locator('#contextUsageSwitch').click();
       assert.match(await page.locator('.context-usage-caption').textContent(), /字符占比/);
       assert.equal(await page.locator('.context-usage-legend li').count(), 5);
       const colors = await page.locator('.context-usage-dot').evaluateAll(els => els.map(el => getComputedStyle(el).backgroundColor));
       assert.equal(new Set(colors).size, 5);
       const snapshot = await page.locator('.context-usage-chars').allTextContents();
       assert.ok(snapshot.every(text => /字符/.test(text)));
+      await page.locator('#contextUsageSwitch').click();
       for (const scheme of ['light', 'dark']) {
         await page.emulateMedia({ colorScheme: scheme });
         await page.waitForFunction(value => document.body.dataset.inputTheme === value, scheme);
@@ -467,8 +484,12 @@ test('context browser: streaming contrast, native request navigation and live fo
       assert.equal(await page.locator('#contextWindow').getAttribute('open'), null);
       await page.locator('#languageToggle').click();
       await page.locator('#contextWindow > summary').click();
+      await page.locator('.context-usage-legend li[data-category="skills"] .context-usage-tokens[data-count]').waitFor();
+      assert.match(await page.locator('.context-usage-caption').textContent(), /estimated tokens/);
+      await page.locator('#contextUsageSwitch').click();
       assert.match(await page.locator('.context-usage-caption').textContent(), /character share/);
       assert.ok((await page.locator('.context-usage-chars').allTextContents()).every(text => /chars/.test(text)));
+      await page.locator('#contextUsageSwitch').click();
       await page.setViewportSize({ width: 390, height: 844 });
       const bounds = await page.locator('.context-window-popover').boundingBox();
       assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= 390 && bounds.y >= 0 && bounds.y + bounds.height <= 844, JSON.stringify(bounds));
@@ -617,6 +638,76 @@ test('context browser: streaming contrast, native request navigation and live fo
       assert.deepEqual((await copy()).context.input, [...input, ...input]);
       assert.deepEqual(errors, []);
     });
+    await suite.test('instruction groups and bilingual registry link to original inputs without changing the wire JSON', async () => {
+      if (await page.locator('html').getAttribute('lang') === 'en') await page.locator('#languageToggle').click();
+      const developer = content => ({ role: 'developer', content });
+      const registry = verb => developer(`<tools>\n${verb} deferred tool namespaces:\n- mcp__rea: Local inspection\n</tools>`);
+      const blocks = [
+        '<skills_instructions>\n- review: Review a change\n</skills_instructions>',
+        '<permissions instructions>Read only</permissions instructions>',
+        '<tools>\nDeferred tool namespaces:\n- docs: Read documentation\n- clock: Current time\n</tools>'
+      ].map(text => ({ type: 'input_text', text }));
+      const input = [developer('Base rules'), developer(blocks), developer('<multi_agent_role>Reviewer</multi_agent_role>'),
+        developer('<multi_agent_mode>Default</multi_agent_mode>'), registry('Added'), registry('Removed')];
+      const next = req('registry-next', [registry('Added')], { previous_response_id: 'registry-parent', tools: [{ name: 'read_file' }] });
+      const first = req('registry-first', input);
+      const wire = item => ({ id: item.payload.source_event_id, runId: 42, type: 'network.ws.frame',
+        category: 'network', request_id: 'fixture-socket', body_json: item.payload.request_body });
+      await deliver({ type: 'snapshot', runId: 42, status: { state: 'exited', cwd },
+        events: [wire(first), first, done('registry-parent', []), wire(next), next] });
+      await page.locator('.cx-call[data-context-request="registry-next"]').click();
+      await page.locator('.cx-scope [data-context-scope="linked"]').click();
+      const overview = page.locator('.cx-paging [data-context-node="overview"]');
+      const openGroup = group => page.locator('.cx-overview-counts [data-context-group="' + group + '"]').click();
+      for (const [group, count] of Object.entries({ system: 1, skills: 1, permissions: 1, agents: 2, tools: 1, registry: 4 })) {
+        assert.equal(await page.locator('.cx-overview-counts [data-context-group="' + group + '"] b').innerText(), String(count));
+        assert.equal(await page.locator('[data-context-directory="' + group + '"] summary b').innerText(), String(count));
+      }
+      await openGroup('permissions');
+      await page.locator('.cx-directory-list .cx-node').click();
+      assert.deepEqual(JSON.parse(await page.locator('.cx-raw pre').textContent()), blocks[1]);
+      await page.locator('.cx-layer-links [data-context-node="input:1"]').click();
+      assert.deepEqual(JSON.parse(await page.locator('.cx-raw pre').textContent()), input[1]);
+      await overview.click();
+      await openGroup('registry');
+      const rows = page.locator('.cx-registry-row');
+      assert.deepEqual(await rows.locator('strong').allTextContents(), ['初始工具目录 · 2 个命名空间', '注册', '移除', '重新注册']);
+      await page.locator('#contextNodeSearch').fill('mcp__rea');
+      assert.equal(await page.locator('[data-context-directory="registry"] .cx-node').count(), 3);
+      assert.deepEqual(await rows.locator('strong').allTextContents(), ['注册', '移除', '重新注册']);
+      assert.deepEqual((await copy()).context.input, [...input, ...next.payload.request_body.input]);
+      await page.locator('#contextNodeSearch').fill('');
+      await page.setViewportSize({ width: 1360, height: 930 });
+      await page.locator('.cx-paging [data-context-node="overview"]').click();
+      assert.equal(await page.locator('.cx-input-map [data-kind="registry"]').count(), 3);
+      if (process.env.UI_SCREENSHOT_DIR) await page.screenshot({ path: `${process.env.UI_SCREENSHOT_DIR}/registry-overview.png` });
+      await openGroup('registry');
+      await page.mouse.move(0, 0);
+      for (const scheme of ['light', 'dark']) {
+        await page.emulateMedia({ colorScheme: scheme });
+        await page.waitForFunction(value => document.body.dataset.inputTheme === value, scheme);
+        if (process.env.UI_SCREENSHOT_DIR) await page.screenshot({ path: `${process.env.UI_SCREENSHOT_DIR}/registry-${scheme}.png` });
+      }
+      await rows.last().click();
+      assert.deepEqual(JSON.parse(await page.locator('.cx-raw pre').textContent()), next.payload.request_body.input[0]);
+      assert.equal(await page.locator('.cx-provenance [data-context-request]').getAttribute('data-context-request'), next.id);
+      await page.locator('.cx-layer-links [data-context-group="registry"]').click();
+      await page.locator('#languageToggle').click();
+      assert.equal(await rows.last().locator('strong').innerText(), 'Re-register');
+      await page.setViewportSize({ width: 390, height: 844 });
+      await rows.last().scrollIntoViewIfNeeded();
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+      if (process.env.UI_SCREENSHOT_DIR) await page.screenshot({ path: `${process.env.UI_SCREENSHOT_DIR}/registry-mobile.png` });
+      await page.setViewportSize({ width: 1360, height: 960 });
+      await page.locator('#languageToggle').click();
+      assert.deepEqual((await copy()).context.input, [...input, ...next.payload.request_body.input]);
+      await page.locator('.cx-scope [data-context-scope="sent"]').click();
+      await openGroup('registry');
+      assert.deepEqual(await rows.locator('strong').allTextContents(), ['注册']);
+      assert.deepEqual(await copy(), next.payload.request_body);
+      await page.locator('.cx-scope [data-context-scope="linked"]').click();
+      assert.deepEqual(errors, []);
+    });
     await suite.test('private capture replay: every PDF inference export matches the independently audited input', {
       skip: !process.env.CONTEXT_CAPTURE_FILE || !process.env.CONTEXT_AUDIT_FILE
     }, async () => {
@@ -669,6 +760,34 @@ test('context browser: streaming contrast, native request navigation and live fo
           await page.screenshot({ path: `${process.env.UI_SCREENSHOT_DIR}/pdf-context-${scheme}.png` });
         }
       }
+      // Repeat with the compact wire projection and the default conversation
+      // scope. All-captures mode alone cannot catch a broken ownership filter.
+      const calls = audit.requests.map(point => capture.events.find(event => event.id === point.request_id));
+      const thread = calls.at(-1).payload.request_body.client_metadata.thread_id;
+      const turns = Array.from(new Set(calls.map(event => event.runId)), run_id => ({ run_id, user: 'fixture' }));
+      // Seed after beforeunload persists the previous test's active session.
+      await page.addInitScript(({ cwd, thread, turns }) => {
+        if (sessionStorage.getItem('audit-seeded')) return;
+        sessionStorage.setItem('audit-seeded', '1');
+        localStorage.setItem('codex-viewer:thread-memory:v2', JSON.stringify({
+          workspaces: { [cwd]: { conversation: { native_thread_id: thread, turns } } }
+        }));
+      }, { cwd, thread, turns });
+      await page.reload();
+      await page.waitForFunction(() => document.querySelector('#workspaceGuard').dataset.state === 'ready');
+      assert.equal(await page.locator('.conversation-turn').count(), turns.length);
+      await deliver({ type: 'snapshot', runId: calls.at(-1).runId, status: { state: 'exited', cwd }, events: capture.events.map(projectEvent) });
+      await page.locator('#contextWindow > summary').click();
+      await page.locator('.context-usage-tokens[data-count]').first().waitFor({ timeout: 6000 });
+      const values = await page.locator('.context-usage-tokens').evaluateAll(rows => rows.map(el => Number(el.dataset.count)));
+      assert.equal(values.length, 5);
+      assert.ok(values.every(value => value > 0));
+      await page.keyboard.press('Escape');
+      await page.locator('.app-tab[data-app-tab="visualization"]').click();
+      assert.equal(await page.locator('#traceSessionScope').inputValue(), 'conversation');
+      assert.equal(await page.locator('.cx-call[aria-pressed="true"]').getAttribute('data-context-request'), calls.at(-1).id);
+      assert.equal(hash((await copy()).context.input), audit.requests.at(-1).context_sha256);
+      suite.diagnostic('Scoped WebSocket replay: ' + calls.length + ' generations; five token categories, last input hash verified.');
       assert.deepEqual(errors, []);
     });
     await suite.test('inspector scope never overrides the native final answer, even when run numbers are reused', async () => {

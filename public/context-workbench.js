@@ -2,6 +2,7 @@ import { buildContextExport, formatContextJson } from './context-export.js';
 import { renderJsonTree } from './json-tree.js';
 import { requestTransportMode } from './harness-evidence.js';
 import { declarationNodes, directoryEntries } from './context-declarations.js';
+import { instructionLayer } from './context-instructions.js';
 import { getLocale } from './i18n.js';
 
 // Called only for app-authored chrome, never captured content.
@@ -16,7 +17,15 @@ export function readableContextText(value) {
   if (typeof value === 'string') return value;
   if (Array.isArray(value)) return value.map(readableContextText).filter(Boolean).join('\n\n');
   if (!value || typeof value !== 'object') return String(value ?? '');
-  if (['reasoning', 'compaction', 'compaction_summary', 'context_compaction', 'compaction_trigger', 'configuration_update'].includes(value.type)) return ui(`[${value.type}：保留原始协议项，不解读加密内容或推断服务端状态]`, `[${value.type}: Original protocol item preserved; encrypted content and server state are not interpreted]`);
+  if (value.type === 'reasoning') {
+    const summary = Array.isArray(value.summary) && value.summary
+      .filter(item => item?.type === 'summary_text' && typeof item.text === 'string')
+      .map(item => item.text).join('\n\n');
+    return summary || (value.encrypted_content
+      ? ui('加密推理项 · 未提供公开摘要', 'Encrypted reasoning · no public summary')
+      : ui('未提供公开摘要', 'No public summary'));
+  }
+  if (['compaction', 'compaction_summary', 'context_compaction', 'compaction_trigger', 'configuration_update'].includes(value.type)) return ui(`[${value.type}：保留原始协议项，不解读加密内容或推断服务端状态]`, `[${value.type}: Original protocol item preserved; encrypted content and server state are not interpreted]`);
   if (typeof value.text === 'string') return value.text;
   if (value.content != null) return readableContextText(value.content);
   if (value.output != null) return readableContextText(value.output);
@@ -36,19 +45,34 @@ function contentTitle(value, fallback) {
 
 export function buildContextNodes(context) {
   const nodes = [{ id: 'overview', group: 'all', title: ui('上下文总览', 'Context overview') }, { id: 'harness', group: 'harness', title: ui('Harness / 工具执行链路', 'Harness / tool execution') }];
+  const removed = new Set();
+  const byInput = new Map();
   for (const [index, entry] of context.systemPrompt.entries()) {
     const blocks = entry.value?.content;
     const multiple = Array.isArray(blocks) && blocks.length > 1;
-    nodes.push({ id: `system:${index}`, group: 'system', title: multiple ? ui(`${entry.role} · ${blocks.length} 内容块`, `${entry.role} · ${blocks.length} content blocks`) : contentTitle(entry.value, entry.role === 'instructions' ? ui('基础指令', 'Base instructions') : ui(`${entry.role} 指令`, `${entry.role} instructions`)), ...entry });
-    if (multiple) blocks.forEach((value, child) => nodes.push({ id: `system:${index}:${child}`, group: 'system', title: contentTitle(value, ui(`内容块 ${child + 1}`, `Content block ${child + 1}`)), source: `${entry.source}.content[${child}]`, requestId: entry.requestId, origin: entry.origin, role: entry.role, value, child: true }));
+    const id = `system:${index}`;
+    if (multiple) nodes.push({ ...entry, id, group: 'source', title: ui('完整指令消息', 'Full instruction message') });
+    const parts = (multiple ? blocks : [entry.value]).map((value, child) => {
+      const layer = instructionLayer(readableContextText(value), removed);
+      const fallback = multiple ? ui(`内容块 ${child + 1}`, `Content block ${child + 1}`)
+        : entry.role === 'instructions' ? ui('基础指令', 'Base instructions') : ui(`${entry.role} 指令`, `${entry.role} instructions`);
+      return { ...entry, value, id: multiple ? `${id}:${child}` : id,
+        source: multiple ? `${entry.source}.content[${child}]` : entry.source,
+        group: 'system', title: contentTitle(value, fallback), ...layer };
+    });
+    nodes.push(...parts);
+    if (entry.role !== 'instructions') byInput.set(entry.value, parts);
   }
   nodes.push(...declarationNodes(context, (text, index) =>
     contentTitle(text, ui(`技能区段 ${index + 1}`, `Skill section ${index + 1}`))));
   context.toolIO.forEach((entry, index) => nodes.push({ id: `io:${index}`, group: 'io', title: `${entry.value.name || entry.value.type || entry.value.role}${entry.value.call_id ? ` · ${entry.value.call_id}` : ''}`, ...entry }));
   context.input.forEach((value, index) => {
     const role = value?.role || value?.type || 'text';
-    const label = value?.type === 'additional_tools' ? ui('工具定义注入', 'Tool definition injection') : contentTitle(value, value?.name || role);
-    nodes.push({ id: `input:${index}`, group: 'input', title: label, role, ...context.origins[index], value, index,
+    const parts = byInput.get(value) || [];
+    const label = value?.type === 'additional_tools' ? ui('工具定义注入', 'Tool definition injection')
+      : parts.length ? parts.map(part => part.title).join(' / ') : contentTitle(value, value?.name || role);
+    for (const part of parts) part.inputIndex = index;
+    nodes.push({ id: `input:${index}`, group: 'input', title: label, role, parts, ...context.origins[index], value, index,
       unchanged: context.scope !== 'linked' && Boolean(context.previous) && index < context.commonPrefix });
   });
   context.chain.current.output.forEach((value, index) => nodes.push({ id: `output:${index}`, group: 'output', title: value?.name || value?.type || 'output', source: context.chain.current.outputSources[index]?.source, value }));
@@ -61,8 +85,11 @@ export function buildContextNodes(context) {
 }
 
 const contextGroups = () => [
-  ['system', 'System Prompt', ui('系统 / 开发者指令', 'System / developer instructions')],
+  ['system', 'System Prompt', ui('基础指令与其他开发者指令', 'Base and other developer instructions')],
   ['skills', 'Skills', ui('相同声明合并，保留所有来源', 'Identical declarations grouped by content')],
+  ['permissions', ui('权限策略', 'Permissions'), ui('Permissions · 沙箱、网络和审批', 'Sandbox, network and approvals')],
+  ['agents', 'Agent Harness', ui('角色与协作模式', 'Roles and collaboration modes')],
+  ['registry', ui('工具注册表', 'Tool Registry'), ui('Tool Registry · 按输入顺序', 'Namespace changes in input order')],
   ['tools', 'Tools', ui('按命名空间和定义区分，不含调用记录', 'Distinct definitions by namespace, not executions')],
   ['io', ui('工具调用 / 回传', 'Tool calls / results'), ui('本次输入中的执行记录', 'Execution records in this input')],
   ['input', ui('输入序列', 'Input sequence'), ui('按请求中的原始顺序', 'Original request order')],
@@ -70,13 +97,24 @@ const contextGroups = () => [
   ['changes', ui('本轮变化', 'Changes'), ui('与上一捕获请求比较', 'Compared with the previous captured request')]
 ];
 
+function registryMarker(action) {
+  const path = {
+    initial: 'M5 5h10M5 10h10M5 15h10',
+    add: 'M10 4v12M4 10h12',
+    remove: 'M4 10h12',
+    restore: 'M4 4v5h5M4 9a6 6 0 1 1 1 5',
+    notice: 'M10 9v6M10 5v.5'
+  }[action];
+  return `<i class="cx-registry-mark" data-action="${action}" aria-hidden="true"><svg viewBox="0 0 20 20"><path d="${path}"/></svg></i>`;
+}
+
 function nodeButton(node, selected) {
   const labels = [];
   if (node.group === 'input') labels.push(String(node.index + 1).padStart(2, '0'));
   if (node.isNamespace) labels.push('NS');
   if (node.variant) labels.push(node.variant);
   if (node.locations?.length > 1) labels.push('×' + node.locations.length);
-  return `<button type="button" class="cx-node ${node.child ? 'cx-child' : ''}" data-context-node="${escape(node.id)}" aria-pressed="${node.id === selected}"><span>${escape(node.title)}</span><small>${labels.join(' · ')}</small></button>`;
+  return `<button type="button" class="cx-node" data-context-node="${escape(node.id)}" aria-pressed="${node.id === selected}">${node.action ? registryMarker(node.action) : ''}<span>${escape(node.title)}</span><small>${labels.join(' · ')}</small></button>`;
 }
 
 function originalDeclarations(children, group, selectedId) {
@@ -207,8 +245,9 @@ function renderHarnessEvidence(context) {
 }
 
 // Input categories are display hints, not extra messages or token estimates.
-function inputKind(value) {
+function inputKind({ value, parts }) {
   if (value?.type === 'additional_tools' || /_call(?:_output)?$/.test(value?.type) || value?.role === 'tool') return 'tools';
+  if (parts.length === 1 && ['registry', 'permissions', 'agents'].includes(parts[0].group)) return parts[0].group;
   if (['developer', 'system'].includes(value?.role)) return 'system';
   if (['user', 'assistant'].includes(value?.role) || typeof value === 'string') return 'message';
   return 'other';
@@ -218,11 +257,12 @@ function renderInputMap(nodes) {
   if (!nodes.length) return '';
   const kinds = [
     ['system', ui('指令', 'Instructions')], ['message', ui('消息', 'Messages')],
+    ['permissions', ui('权限策略', 'Permissions')], ['agents', 'Agent Harness'], ['registry', ui('工具注册表', 'Tool Registry')],
     ['tools', ui('工具', 'Tools')], ['other', ui('其他协议项', 'Other items')]
   ];
   const present = new Set();
   const blocks = nodes.map(node => {
-    const kind = inputKind(node.value);
+    const kind = inputKind(node);
     present.add(kind);
     const index = String(node.index + 1).padStart(2, '0');
     const label = escape([index, node.role, node.title !== node.role ? node.title : null].filter(Boolean).join(' · '));
@@ -235,11 +275,11 @@ function renderInputMap(nodes) {
 }
 
 function renderInputRow(node, context) {
-  const kind = inputKind(node.value);
+  const kind = inputKind(node);
   const role = node.value?.type === 'additional_tools' ? ui('工具定义', 'Definitions') : kind === 'tools' && !node.value?.role
     ? (/_output$/.test(node.role) ? ui('工具回传', 'Result') : ui('工具调用', 'Call'))
     : node.role;
-  const preview = readableContextText(node.value).replace(/\s+/g, ' ').trim().slice(0, 100);
+  const preview = node.parts.some(part => part.action) ? '' : readableContextText(node.value).replace(/\s+/g, ' ').trim().slice(0, 100);
   const showTitle = node.title !== role || !preview;
   const source = context.scope === 'linked'
     ? { sent: ui('本次发送', 'Sent this time'), history: ui('历史输入', 'Prior input'), response: ui('历史输出', 'Prior output') }[node.origin]
@@ -260,17 +300,25 @@ function renderOverview(context, nodes) {
     { label: 'tools', value: context.body.tools, target: 'tools' }
   ].filter((part) => part.value != null).map((part) => ({ ...part, length: size(part.value) }));
   const total = parts.reduce((sum, part) => sum + part.length, 0);
-  const countTools = directoryEntries(nodes, 'tools').length;
-  const layers = [
-    ['system', 'System Prompt', context.systemPrompt.length, 'M4 3h12v14H4zM7 7h6M7 10h6M7 13h3'],
-    ['skills', 'Skills', directoryEntries(nodes, 'skills').length, 'm10 2 2.2 5.8L18 10l-5.8 2.2L10 18l-2.2-5.8L2 10l5.8-2.2z'],
-    ['tools', 'Tools', countTools, 'm7 5-5 5 5 5m6-10 5 5-5 5m-2-12L9 17'],
-    ['input', ui('输入序列', 'Input sequence'), inputNodes.length, 'M6 5h12M6 10h12M6 15h12M2 5h.2M2 10h.2M2 15h.2']
-  ];
+  const icons = {
+    system: 'M4 3h12v14H4zM7 7h6M7 10h6M7 13h3',
+    skills: 'm10 2 2.2 5.8L18 10l-5.8 2.2L10 18l-2.2-5.8L2 10l5.8-2.2z',
+    tools: 'm7 5-5 5 5 5m6-10 5 5-5 5m-2-12L9 17',
+    input: 'M6 5h12M6 10h12M6 15h12M2 5h.2M2 10h.2M2 15h.2',
+    permissions: 'M10 2 3 5v5q0 5 7 8 7-3 7-8V5zM7 10l2 2 4-4',
+    agents: 'M7 2h6v5H7zM10 7v3M5 13v-3h10v3M2 13h6v5H2zM12 13h6v5h-6z',
+    registry: 'M3 3h14v5H3zM3 12h14v5H3zM6 5.5h1M6 14.5h1'
+  };
+  const labels = new Map(contextGroups());
+  function layer(id) {
+    const count = directoryEntries(nodes, id).length;
+    return `<button type="button" data-context-group="${id}"><svg viewBox="0 0 20 20" class="sidebar-icon" aria-hidden="true"><path d="${icons[id]}"/></svg><span>${labels.get(id)}</span><b>${number(count)}</b></button>`;
+  }
+  const extra = ['permissions', 'agents', 'registry'].filter(id => nodes.some(node => node.group === id));
   return `<div class="cx-reader-title"><h3>${context.scope === 'linked' ? ui('会话上下文', 'Session context') : ui('本次模型输入', 'Wire input')}</h3>
     <button type="button" data-context-part="body">${ui('原始请求', 'Raw request')}</button></div>
-    <div class="cx-overview-counts">${layers.map(([id, title, count, path]) =>
-      `<button type="button" data-context-group="${id}"><svg viewBox="0 0 20 20" class="sidebar-icon" aria-hidden="true"><path d="${path}"/></svg><span>${title}</span><b>${number(count)}</b></button>`).join('')}</div>
+    <div class="cx-overview-counts">${['system', 'skills', 'tools', 'input'].map(layer).join('')}
+      ${extra.length ? `<div class="cx-policy-links">${extra.map(layer).join('')}</div>` : ''}</div>
     <details class="cx-method"><summary>${ui('关联来源与传输结构', 'Linked sources and wire structure')} · ${context.chain.ancestry.length} ${ui('次请求', 'requests')}</summary>
       <div class="cx-lineage">${context.chain.ancestry.map((record) => `<button type="button" data-context-request="${escape(record.event.id)}">${ui('网络请求', 'Wire request')} ${context.requests.findIndex((entry) => entry.id === record.event.id) + 1}${record === context.chain.current ? ui(' · 当前', ' · Current') : ui(' + 输出', ' + Output')}</button>`).join('<span aria-hidden="true"> → </span>')}</div>
       <p class="cx-scope-note">${context.scope === 'linked' ? ui('按原生输入顺序还原截至这次调用的上下文，包含历史消息、工具调用和结果，不包含这次调用之后的内容。全量重发作为新基线；压缩前的原始请求仍可在“会话请求历史”追溯。', 'Context in native input order before this call, including prior messages, tool calls and results, never later input. Full resends establish a new baseline; pre-compaction requests remain in Session request history.') : ui(`仅展示实际发送的 ${context.sentInput.length} 个输入项；续接时不包含未重发的历史。`, `Only the ${context.sentInput.length} input items actually sent are shown; continuation history not resent is excluded.`)}</p>
@@ -284,7 +332,34 @@ function renderOverview(context, nodes) {
     <section class="cx-delta"><div class="cx-section-title"><h4>${ui('相邻请求变化', 'Changes between adjacent requests')}</h4><button type="button" data-context-group="changes">${ui('查看差异', 'View differences')}</button></div><p>${context.previous ? ui(`${context.changes.length} 个顶层字段变化；${context.commonPrefix} 个输入项前缀相同。变化区段不等于全部新增。`, `${context.changes.length} top-level fields changed; ${context.commonPrefix} input prefix items match. Changed sections are not necessarily all new.`) : ui('当前保留记录中没有上一请求，无法比较。', 'No previous request is retained for comparison.')}</p></section>`;
 }
 
-function renderNode(context, node, nodes) {
+function renderRegistry(context, entries, total) {
+  const requestNumbers = new Map(context.requests.map((request, index) => [request.id, index + 1]));
+  const changes = entries.filter(entry => ['add', 'remove', 'restore'].includes(entry.action)).length;
+  const rows = entries.map(entry => {
+    const request = requestNumbers.get(entry.requestId || context.event.id);
+    const action = entry.action === 'initial' || entry.action === 'notice' ? entry.title : entry.label;
+    const targets = entry.action === 'initial' ? [] : entry.names;
+    const origin = entry.origin === 'history' ? ui('历史输入', 'Prior input') : ui('本次发送', 'Sent this time');
+    return `<li>${registryMarker(entry.action)}
+      <button type="button" class="cx-registry-row" data-context-node="${entry.id}">
+        <span class="cx-registry-event"><strong>${escape(action)}</strong>${targets.map(name => `<code>${escape(name)}</code>`).join('')}</span>
+        <span class="cx-registry-source">${request ? ui('请求 ', 'Request ') + request + ' · ' : ''}${escape(entry.source)}</span>
+        <span class="cx-registry-origin">${origin}</span>
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m8 5 5 5-5 5"/></svg>
+      </button></li>`;
+  }).join('');
+  const count = total === entries.length ? total : `${entries.length}/${total}`;
+  const empty = total ? ui('无匹配记录，请更换搜索词。', 'No matching records. Try another search.')
+    : ui('所选输入中没有工具目录声明。', 'No registry declarations in the selected input.');
+  return `<div class="cx-reader-title"><div><span class="cx-kicker">TOOL REGISTRY</span>
+    <h3>${ui('工具注册表', 'Tool Registry')}</h3></div>
+    <button type="button" data-context-group="tools">${ui('查看工具定义', 'Tool definitions')}</button></div>
+    <p class="cx-scope-note">${ui('按输入顺序展示延迟加载的工具命名空间声明，不代表工具已执行或当前可用。', 'Deferred namespace declarations in input order. They do not prove execution or current availability.')}</p>
+    <div class="cx-section-title"><h4>${ui('注册记录', 'Registry timeline')}</h4><span>${ui(`${count} 条记录 · ${changes} 次变更`, `${count} records · ${changes} changes`)}</span></div>
+    ${rows ? `<ol class="cx-registry">${rows}</ol>` : `<p class="cx-scope-note">${empty}</p>`}`;
+}
+
+function renderNode(context, node, nodes, visible) {
   if (!node || node.id === 'overview') return renderOverview(context, nodes);
   if (node.id === 'history') {
     const activeIds = new Set(context.chain.ancestry.map((record) => record.event.id));
@@ -309,6 +384,7 @@ function renderNode(context, node, nodes) {
   }
   if (node.group === 'directory') {
     const entries = directoryEntries(nodes, node.targetGroup);
+    if (node.targetGroup === 'registry') return renderRegistry(context, directoryEntries(visible, 'registry'), entries.length);
     return `<div class="cx-reader-title"><h3>${escape(node.title)}</h3><span>${entries.length} ${ui('项', 'items')}</span></div><div class="cx-directory-list">${entries.map((entry) => `<section>${nodeButton(entry, node.id)}<code>${escape(entry.source)}</code><p>${escape(directoryPreview(entry).slice(0, 180))}</p></section>`).join('') || `<p>${ui('此视图没有捕获到对应内容。可切换“关联上下文”检查历史；这不代表服务端没有这些内容。', 'No matching content was captured in this view. Switch to Linked context to inspect history; this does not imply the server lacks this content.')}</p>`}</div>`;
   }
   const raw = `<details class="cx-raw"><summary>${ui('原始字段 / JSON', 'Raw fields / JSON')}</summary><pre>${escape(json(node.value))}</pre></details>`;
@@ -331,7 +407,17 @@ function renderNode(context, node, nodes) {
     const related = callId ? nodes.filter((entry) => entry.group === 'input' && entry.value !== value && (entry.value?.call_id || entry.value?.tool_call_id) === callId) : [];
     const linkedSkills = node.group === 'system' || node.group === 'input' ? nodes.filter(entry => entry.group === 'skills' && !entry.catalog && entry.locations.some(location =>
       location.requestId === node.requestId && (location.source === node.source || location.source.startsWith(`${node.source}.`)))) : [];
-    content = `${node.group === 'skills' ? `<p class="cx-notice">${ui('从原文提取的技能声明或指令，不代表本轮已调用该技能。', 'Skill declarations or instructions extracted from the original text, not evidence that the skill ran this turn.')}</p>` : ''}
+    const links = [];
+    if (node.inputIndex != null && ['registry', 'permissions', 'agents'].includes(node.group)) {
+      const title = contextGroups().find(([id]) => id === node.group)[1];
+      links.push(`<button type="button" data-context-group="${node.group}">${ui('返回', 'Back to ')}${title}</button>`,
+        `<button type="button" data-context-node="input:${node.inputIndex}">${ui('完整输入', 'Full input')} #${node.inputIndex + 1}</button>`);
+    }
+    for (const part of node.parts || []) {
+      if (['registry', 'permissions', 'agents'].includes(part.group)) links.push(nodeButton(part, node.id));
+    }
+    content = `${links.length ? `<div class="cx-layer-links">${links.join('')}</div>` : ''}
+      ${node.group === 'skills' ? `<p class="cx-notice">${ui('从原文提取的技能声明或指令，不代表本轮已调用该技能。', 'Skill declarations or instructions extracted from the original text, not evidence that the skill ran this turn.')}</p>` : ''}
       ${node.root ? `<p>${ui('技能根目录', 'Skill root')} <code>${escape(node.root)}</code></p>` : ''}
       ${callId ? `<p class="cx-notice">call_id: ${escape(callId)} ${related.length ? '' : ui('· 当前输入中未找到配对项', '· No paired item found in the current input')}</p>${related.map((entry) => nodeButton(entry, node.id)).join('')}` : ''}
       ${linkedSkills.length ? `<div class="cx-inline-links"><span>${ui('包含 Skills', 'Contains Skills')}</span>${linkedSkills.map((entry) => nodeButton(entry, node.id)).join('')}</div>` : ''}
@@ -367,7 +453,7 @@ export function renderContextWorkbench(context, { selectedNode = 'overview', gro
       const total = directoryEntries(nodes, id).length;
       const originals = originalDeclarations(children, id, selected.id);
       const buttons = children.filter(node => !node.container).map(node => nodeButton(node, selected.id)).join('');
-      return `<details class="cx-group" data-context-directory="${id}" ${group === id || selected.group === id || needle ? 'open' : ''}><summary><button type="button" data-context-group="${id}">${title}</button><b>${total}</b></summary><p>${subtitle}</p>${buttons + originals || `<p>${needle ? ui('无匹配内容', 'No matching content') : ui('没有内联内容', 'No inline content')}</p>`}</details>`;
+      return `<details class="cx-group" data-context-directory="${id}" ${group === id || selected.group === id || needle ? 'open' : ''}><summary><button type="button" data-context-group="${id}" aria-current="${selected.targetGroup === id}">${title}</button><b>${total}</b></summary><p>${subtitle}</p>${buttons + originals || `<p>${needle ? ui('无匹配内容', 'No matching content') : ui('没有内联内容', 'No inline content')}</p>`}</details>`;
     }).join('')}${nodeButton(nodes.at(-1), selected.id)}</nav></details></aside>`;
   return { nodes, selected, html: `<div class="cx-workbench">
     <aside class="cx-navigation" aria-label="${ui('调用与上下文', 'Calls and context')}"><details class="cx-calls" open><summary class="cx-column-title"><span>${ui('网络请求', 'Wire requests')}</span><b>${context.requests.length}</b></summary><p class="cx-call-counts">${ui(`${context.sequence.generation} 次生成请求 · ${context.sequence.prewarm} 次预热`, `${context.sequence.generation} generation requests · ${context.sequence.prewarm} prewarm`)}${context.sequence.retries ? ui(` · 其中 ${context.sequence.retries} 次重试`, ` · includes ${context.sequence.retries} retries`) : ''}</p><div class="cx-call-list">${requestButtons}</div></details>${directory}</aside>
@@ -379,6 +465,6 @@ export function renderContextWorkbench(context, { selectedNode = 'overview', gro
     ${warning ? `<p class="cx-warning">${warning}</p>` : ''}
     ${context.legacyReplay ? `<p class="cx-warning">${ui('此请求包含旧版 viewer 拼接的历史文本，不代表 Codex 原生多轮上下文。原始内容保留，未伪装拆分。', 'This request contains history text assembled by an older viewer, not native Codex multi-turn context. Original content is preserved without artificial splitting.')}</p>` : ''}
     <div class="cx-body">
-    <article class="cx-reader" aria-label="${ui('上下文内容', 'Context content')}" tabindex="-1">${renderNode(context, selected, nodes)}</article></div>
+    <article class="cx-reader" aria-label="${ui('上下文内容', 'Context content')}" tabindex="-1">${renderNode(context, selected, nodes, visible)}</article></div>
     <footer class="cx-footnote">${ui('仅展示捕获内容 · Skills 是原文的提取视图 · 字符数不是 token 数', 'Captured evidence only · Skills are extracted views · Characters are not tokens')}</footer></section></div>` };
 }

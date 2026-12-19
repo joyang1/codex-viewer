@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import zlib from 'node:zlib';
 import { once } from 'node:events';
-import { serializeCapturedBody, enrichSerializedBody } from '../src/live/proxy/body-capture.js';
+import { serializeCapturedBody, enrichSerializedBody, enrichWsFrame } from '../src/live/proxy/body-capture.js';
 import { DirectBackendProxy } from '../src/live/direct-proxy.js';
 import { deriveModelTraceEvents } from '../src/live-server.js';
 import { inspectRequestContext } from '../public/context-inspector.js';
@@ -26,6 +26,43 @@ for (const [encoding, encode] of Object.entries(compress)) {
     assert.equal(value.body_text, JSON.stringify(body));
   });
 }
+
+test('ChatGPT Zstd request is inspectable without native Node Zstd and still bounded', () => {
+  const bytes = Buffer.from('KLUv/SAlKQEAeyJtb2RlbCI6ImZpeHR1cmUiLCJpbnB1dCI6WyJoZWxsbyJdfQ==', 'base64');
+  const native = zlib.zstdDecompressSync;
+  try {
+    zlib.zstdDecompressSync = undefined;
+    const decoded = capture(bytes, 'zstd');
+    assert.deepEqual(decoded.body_json, { model: 'fixture', input: ['hello'] });
+    const wire = { ...decoded, id: 'frame', runId: 9, category: 'network', type: 'network.request', url: 'https://chatgpt.com/backend-api/codex/responses' };
+    const [request] = deriveModelTraceEvents(wire, { runId: 9 });
+    assert.deepEqual(inspectRequestContext([wire, request], request.id).input, ['hello']);
+    assert.equal(capture(bytes, 'zstd', 16).body_json_truncated, true);
+    assert.ok(capture(Buffer.concat([bytes, bytes]), 'zstd').body_decode_error);
+    assert.ok(capture(bytes.subarray(0, -1), 'zstd').body_decode_error);
+    if (compress.zstd) {
+      const input = { input: ['a large input '.repeat(4000)] };
+      assert.deepEqual(capture(compress.zstd(JSON.stringify(input)), 'zstd').body_json, input);
+    }
+  } finally {
+    if (native) zlib.zstdDecompressSync = native;
+    else delete zlib.zstdDecompressSync;
+  }
+});
+
+test('binary Responses JSON retains its wire bytes without guessing at opaque frames', () => {
+  const data = { type: 'response.create', ...body };
+  const bytes = Buffer.from(JSON.stringify(data));
+  const frame = enrichWsFrame(bytes, true, 2048, 2048);
+  assert.deepEqual(frame.body_json, data);
+  assert.equal(frame.is_binary, true);
+  assert.deepEqual(Buffer.from(frame.body_base64, 'base64'), bytes);
+  assert.deepEqual(capture(bytes, '').body_json, data);
+  for (const other of [Buffer.from([1, 2, 3]), Buffer.from('{"type":"other"}'), Buffer.from([123, 255, 125])]) {
+    assert.equal(enrichWsFrame(other, true, 2048, 2048).body_json, null);
+  }
+  assert.equal(enrichWsFrame(bytes, true, 12, 2048).body_json, null);
+});
 
 test('stacked encodings decode in reverse application order and stay bounded', () => {
   const bytes = zlib.brotliCompressSync(zlib.gzipSync(JSON.stringify(body)));

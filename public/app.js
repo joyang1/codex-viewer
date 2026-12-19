@@ -1,4 +1,5 @@
 import { Terminal } from '/vendor/xterm/lib/xterm.mjs';
+import { markdown } from './markdown.js';
 import { FitAddon } from '/vendor/xterm-addon-fit/lib/addon-fit.mjs';
 import { matchesTrace, buildTraceExport, retainedStats, traceBlob } from './trace-tools.js';
 import { inspectRequestContext } from './context-inspector.js';
@@ -20,7 +21,10 @@ import { contextWindowState, mountContextWindow } from './context-window.js';
 import { t, refresh as refreshUi } from './i18n.js';
 import { newConversationId, upgradeConversationStore, updateWorkspaceConversation, historyRecords, renderConversationHistory } from './conversation-history.js';
 import { retainCaptureEvent } from './capture-retention.js';
-import { conversationTraceEvents, runTraceEvents, requestContextFor, contextSelectionId, previousTurnContext } from './conversation-trace.js';
+import {
+  conversationTraceEvents, runTraceEvents, requestContextFor, contextSelectionId,
+  previousTurnContext, sameRunPreview, missingCaptureReason
+} from './conversation-trace.js';
 import { compactDiagnostic, createFrameBatch, latestFailure, virtualEvents } from './live-events.js';
 import { conversationFailure } from './conversation-outcome.js';
 
@@ -364,155 +368,13 @@ function escapeHtml(value) {
     .replaceAll("'", '&#39;');
 }
 
-function sanitizeMarkdownHref(url) {
-  const text = String(url || '').trim();
-  if (!text) {
-    return '';
+function renderMarkdownHtml(value) {
+  const text = String(value ?? '');
+  try {
+    return markdown.render(text).trim();
+  } catch {
+    return '<p>' + escapeHtml(text).replaceAll('\n', '<br>') + '</p>';
   }
-  if (text.startsWith('/')) {
-    return text;
-  }
-  if (/^https?:\/\//i.test(text)) {
-    return text;
-  }
-  return '';
-}
-
-function renderInlineMarkdown(text) {
-  const source = String(text || '');
-  const pattern = /`([^`]+)`|\*\*([^*]+)\*\*|\*([^*\n]+)\*|\[([^\]]+)\]\(([^)\s]+)\)/g;
-  let html = '';
-  let cursor = 0;
-  let match = pattern.exec(source);
-
-  while (match) {
-    html += escapeHtml(source.slice(cursor, match.index));
-    if (match[1]) {
-      html += `<code>${escapeHtml(match[1])}</code>`;
-    } else if (match[2]) {
-      html += `<strong>${escapeHtml(match[2])}</strong>`;
-    } else if (match[3]) {
-      html += `<em>${escapeHtml(match[3])}</em>`;
-    } else if (match[4] && match[5]) {
-      const href = sanitizeMarkdownHref(match[5]);
-      if (href) {
-        html += `<a href="${escapeHtml(href)}" target="_blank" rel="noreferrer noopener">${escapeHtml(match[4])}</a>`;
-      } else {
-        html += escapeHtml(match[0]);
-      }
-    } else {
-      html += escapeHtml(match[0]);
-    }
-    cursor = match.index + match[0].length;
-    match = pattern.exec(source);
-  }
-
-  html += escapeHtml(source.slice(cursor));
-  return html.replace(/\n/g, '<br>');
-}
-
-function renderMarkdownHtml(markdown) {
-  const source = String(markdown || '').replace(/\r\n/g, '\n');
-  if (!source.trim()) {
-    return '';
-  }
-
-  const lines = source.split('\n');
-  const out = [];
-  const paragraph = [];
-  let listType = '';
-  let listItems = [];
-
-  const flushParagraph = () => {
-    if (!paragraph.length) {
-      return;
-    }
-    out.push(`<p>${renderInlineMarkdown(paragraph.join('\n'))}</p>`);
-    paragraph.length = 0;
-  };
-
-  const flushList = () => {
-    if (!listType || !listItems.length) {
-      listType = '';
-      listItems = [];
-      return;
-    }
-    out.push(
-      `<${listType}>${listItems.map((item) => `<li>${renderInlineMarkdown(item)}</li>`).join('')}</${listType}>`
-    );
-    listType = '';
-    listItems = [];
-  };
-
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index];
-    const trimmed = line.trim();
-
-    const fence = trimmed.match(/^```([A-Za-z0-9_-]+)?\s*$/);
-    if (fence) {
-      flushParagraph();
-      flushList();
-      const lang = fence[1] ? String(fence[1]) : '';
-      const codeLines = [];
-      let cursor = index + 1;
-      while (cursor < lines.length && !lines[cursor].trim().startsWith('```')) {
-        codeLines.push(lines[cursor]);
-        cursor += 1;
-      }
-      out.push(
-        `<pre class="md-code"><code${lang ? ` data-lang="${escapeHtml(lang)}"` : ''}>${escapeHtml(codeLines.join('\n'))}</code></pre>`
-      );
-      index = cursor < lines.length ? cursor : lines.length;
-      continue;
-    }
-
-    if (!trimmed) {
-      flushParagraph();
-      flushList();
-      continue;
-    }
-
-    const heading = line.match(/^(#{1,6})\s+(.*)$/);
-    if (heading) {
-      flushParagraph();
-      flushList();
-      const level = Math.min(6, heading[1].length);
-      out.push(`<h${level}>${renderInlineMarkdown(heading[2])}</h${level}>`);
-      continue;
-    }
-
-    const ul = line.match(/^\s*[-*]\s+(.*)$/);
-    if (ul) {
-      flushParagraph();
-      if (listType && listType !== 'ul') {
-        flushList();
-      }
-      listType = 'ul';
-      listItems.push(ul[1]);
-      continue;
-    }
-
-    const ol = line.match(/^\s*\d+\.\s+(.*)$/);
-    if (ol) {
-      flushParagraph();
-      if (listType && listType !== 'ol') {
-        flushList();
-      }
-      listType = 'ol';
-      listItems.push(ol[1]);
-      continue;
-    }
-
-    if (listType) {
-      flushList();
-    }
-    paragraph.push(line);
-  }
-
-  flushParagraph();
-  flushList();
-
-  return out.join('');
 }
 
 function safeJsonString(value, fallback = '') {
@@ -1273,7 +1135,9 @@ function renderContextWindow() {
     models: modelOptions
   });
   if (windowData.model) windowData.modelLabel = modelDisplayName(windowData.model);
-  contextWindow.update(windowData, { events, threadId: nativeThreadId(conversation), runId: conversation.pendingTurn?.run_id || conversation.turns.at(-1)?.run_id });
+  const retained = previousTurnContext(events, conversation);
+  const inputTurn = retained ? conversation.turns[retained.turn - 1] : pending || conversation.turns.at(-1);
+  contextWindow.update(windowData, { events, threadId: nativeThreadId(conversation), runId: inputTurn?.run_id, retained });
   refreshUi(document.querySelector('#contextWindow'));
 }
 async function refreshNativeContext() {
@@ -1663,7 +1527,7 @@ function renderConversationThread() {
         <div class="conversation-bubble-row is-user">
           <div class="conversation-bubble role-user">
             <div class="conversation-bubble-meta">${renderRoleLabel('user')}</div>
-            <div class="conversation-bubble-text">${escapeHtml(String(turn?.user || ''))}</div>
+            <div class="conversation-bubble-text">${renderMarkdownHtml(turn.user)}</div>
             ${renderSentAttachments(turn.attachments)}
           </div>
         </div>
@@ -1715,7 +1579,7 @@ function renderConversationThread() {
         <div class="conversation-bubble-row is-user">
           <div class="conversation-bubble role-user">
             <div class="conversation-bubble-meta">${renderRoleLabel('user')}</div>
-            <div class="conversation-bubble-text">${escapeHtml(String(pendingTurn.user || ''))}</div>
+            <div class="conversation-bubble-text">${renderMarkdownHtml(pendingTurn.user)}</div>
             ${renderSentAttachments(pendingTurn.attachments)}
           </div>
         </div>
@@ -5637,7 +5501,9 @@ function renderContextInspector() {
   const handoff = follow && (events === scoped || scoped.some(event => event.id === state.selectedEventId))
     ? previousTurnContext(scoped, state.conversation) : null;
   const selection = handoff?.id ?? contextSelectionId(events, state.selectedEventId, follow);
-  const context = inspectRequestContext(events, selection, { scope: state.contextScope });
+  let context = inspectRequestContext(events, selection, { scope: state.contextScope });
+  const preview = !context && sameRunPreview(events, selection);
+  if (preview) context = inspectRequestContext(events, preview.id, { scope: state.contextScope });
   state.contextInspection = context;
   if (!context) {
     state.contextRendered = null;
@@ -5655,9 +5521,7 @@ function renderContextInspector() {
       return;
     }
     const available = events.findLast(event => event.type === 'model.request' && event.payload?.request_body);
-    const reason = selected?.body_decode_error ? 'decode'
-      : selected?.body_truncated || selected?.body_json_truncated ? 'truncated'
-      : available ? 'unlinked' : 'missing';
+    const reason = missingCaptureReason(events, selected);
     const showAll = state.traceScope === 'conversation' && state.events.some(event => event.type === 'model.request');
     els.contextInspector.innerHTML = `<div class="context-empty">
       <h3>${escapeHtml(t('trace.' + reason))}</h3>
@@ -5670,7 +5534,8 @@ function renderContextInspector() {
     return;
   }
   const renderKey = JSON.stringify([context.event.id, context.requests.length, context.sourceAvailable, context.truncated, context.referencedResponse?.id, state.contextNode, state.contextView, state.contextQuery, state.contextScope, context.chain.current.output.length, context.chain.current.response?.id, context.chain.calls.map((call) => call.results.length), context.chain.issues, context.harness.boundaries.map((event) => event.id), context.harness.executions.map(({ event }) => event.id), context.harness.relatedRuns]);
-  const notice = handoff ? t(handoff.waiting ? 'trace.awaitingRequest' : 'trace.noGeneration', { count: handoff.turn }) : '';
+  const notice = handoff ? t(handoff.waiting ? 'trace.awaitingRequest' : 'trace.noGeneration', { count: handoff.turn })
+    : preview ? t('trace.sameRunPreview', { id: preview.runId }) : '';
   if (state.contextRendered?.key === renderKey && state.contextRendered.body === context.body) {
     const status = els.contextInspector.querySelector('.cx-handoff');
     if (status.textContent !== notice) status.textContent = notice;
@@ -6811,7 +6676,16 @@ function bootstrap() {
         els.contextInspector.querySelector('.cx-body')?.scrollTo(0, 0);
         els.contextInspector.querySelector('.cx-reader')?.focus({ preventScroll: true });
       } else {
-        const selection = els.contextInspector.querySelector(`[data-context-node="${state.contextNode}"]`);
+        const selection = group
+          ? els.contextInspector.querySelector('.cx-group [aria-current="true"]')
+          : els.contextInspector.querySelector(`.cx-directory [data-context-node="${state.contextNode}"]`);
+        if (selection && (group || !node?.closest('.cx-directory'))) {
+          const directory = selection.closest('.cx-group');
+          if (directory) directory.open = true;
+          const nav = selection.closest('.cx-navigation');
+          const target = group && directory?.offsetHeight < nav.clientHeight ? directory : selection;
+          target.scrollIntoView({ block: 'nearest' });
+        }
         (selection || els.contextInspector.querySelector('.cx-reader'))?.focus({ preventScroll: true });
       }
       return;
@@ -6821,8 +6695,8 @@ function bootstrap() {
       const selected = state.contextNodes?.find((entry) => entry.id === copy.dataset.contextCopy);
       try {
         await writeClipboardText(readableContextText(selected?.value));
-        copy.textContent = '已复制';
-      } catch { copy.textContent = '复制失败，请选择原文复制'; }
+        copy.textContent = t('run.copied');
+      } catch { copy.textContent = t('run.copyFailed'); }
       return;
     }
     const jump = event.target.closest('[data-context-scroll]');

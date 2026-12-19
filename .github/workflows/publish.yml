@@ -29,7 +29,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Run tests
+      - name: Run tests including Chrome workspace regressions
+        env:
+          I18N_PLAYWRIGHT_PATH: ${{ github.workspace }}/node_modules/playwright-core/index.mjs
         run: npm test --silent
 
       - name: Check publish tarball
