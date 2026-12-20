@@ -92,6 +92,17 @@ test('compaction replaces the old local input instead of concatenating it', () =
   assert.deepEqual(selectNativeTrace(rows, scope).items, [user('summary'), user('current'), { type: 'configuration_update' }]);
 });
 
+test('app-server fallback requires a Viewer rollout and the exact acknowledged turn', () => {
+  const meta = { id: thread, source: 'vscode', originator: 'codex_viewer' };
+  const records = [row('session_meta', meta), ...history.slice(1)];
+  const exact = { ...scope, appTurnId: 'b' };
+  assert.equal(selectNativeTrace(records, exact).answer, 'current reply');
+  assert.equal(selectNativeTrace(records, scope), null);
+  assert.equal(selectNativeTrace(records, { ...scope, appTurnId: 'a' }), null);
+  assert.equal(selectNativeTrace(history, { ...scope, appTurnId: 'c' }), null);
+  assert.equal(selectNativeTrace([row('session_meta', { ...meta, originator: 'other' }), ...records.slice(1)], exact), null);
+});
+
 test('native reader ignores symlinks, ambiguous submissions and already captured runs', async t => {
   const root = await temp(t);
   const session = path.join(root, 'sessions');

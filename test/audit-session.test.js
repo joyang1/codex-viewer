@@ -33,7 +33,7 @@ async function runner(t) {
       ].join('\n'),
     { mode: 0o700 }
   );
-  const app = await startServer({ port: 0, options: { proxy: false, codexBin: bin, codexHome: cwd, workdir: cwd } });
+  const app = await startServer({ port: 0, options: { runner: 'exec', proxy: false, codexBin: bin, codexHome: cwd, workdir: cwd } });
   const url = 'http://127.0.0.1:' + app.server.address().port;
   const ws = new WebSocket(url.replace('http:', 'ws:') + '/ws/terminal?delivery=compact');
   const messages = [];

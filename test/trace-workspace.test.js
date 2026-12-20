@@ -217,21 +217,33 @@ for (const configured of [false, true]) test(
         '#!/usr/bin/env node',
         'const emit = e => console.log(JSON.stringify(e));',
         'const thread_id = ' + JSON.stringify(thread) + ';',
-        'emit({type:"thread.started",thread_id});',
-        'emit({type:"turn.started"});',
+        'let count=0, decide;',
         'const base=JSON.parse(process.argv.find(x=>x.startsWith("openai_base_url=")).split("=")[1]);',
         'if(new URL(base).hostname!=="127.0.0.1") throw Error("Fixture only uses loopback");',
+        'require("node:readline").createInterface({input:process.stdin}).on("line",s=>{',
+        'const {method,id,params,result}=JSON.parse(s);',
+        'if(id==="check")return decide(result.decision);',
+        'if(method==="initialize")return emit({id,result:{}});',
+        'if(method==="thread/start")return emit({id,result:{thread:{id:thread_id}}});',
+        'if(method!=="turn/start")return;',
+        'const turnId="turn-"+(++count);',
+        'emit({id,result:{turn:{id:turnId,status:"inProgress"}}});',
+        'const event=(method,data)=>emit({method,params:{threadId:thread_id,turnId,...data}});',
         'const body={model:"fixture",instructions:"Use the supplied source.",tools:[{type:"function",name:"read_file"},{type:"function",name:"mcp__docs__search"}],input:[',
         ' {role:"developer",content:"<skills_instructions>\\n- pdf: Inspect documents\\n</skills_instructions>"},',
-        ' {role:"user",content:process.argv.at(-1)}]};',
+        ' {role:"user",content:params.input[0].text}]};',
         'async function send() {',
-        ' if (!process.argv.includes("resume")) {',
+        ' if (count===1) {',
+        '   const decision = new Promise(resolve => {decide=resolve;});',
+        '   emit({id:"check",method:"item/commandExecution/requestApproval",params:{threadId:thread_id,turnId,itemId:"test-cmd",command:"pwd"}});',
+        '   if(await decision!=="accept")throw Error("unexpected decision");',
         '   const z=require("node:zlib");',
         '   const encoding=z.zstdCompressSync ? "zstd" : "gzip";',
         '   const bytes=(z.zstdCompressSync||z.gzipSync)(JSON.stringify(body));',
         '   const r=await fetch(base+"/responses",{method:"POST",headers:{"Content-Type":"application/json","Content-Encoding":encoding},body:bytes});',
         '   return r.json();',
         ' }',
+        ' event("item/agentMessage/delta",{itemId:"progress",delta:"Checking the second section"});',
         ' await fetch("' + origin + '/wait-for-inspector");',
         ' const WebSocket=require(' + JSON.stringify(createRequire(import.meta.url).resolve('ws')) + ');',
         ' return new Promise((resolve,reject)=>{',
@@ -242,9 +254,10 @@ for (const configured of [false, true]) test(
         ' });',
         '}',
         'send().then(()=>{',
-        ' emit({type:"item.completed",item:{type:"command_execution",id:"test-cmd",command:"pwd",status:"completed",exit_code:0}});',
-        ' emit({type:"item.completed",item:{type:"agent_message",text:' + JSON.stringify(reply) + '}});',
-        ' emit({type:"turn.completed",usage:{input_tokens:300,output_tokens:21}});',
+        ' event("item/completed",{item:{type:"commandExecution",id:"test-cmd",command:"pwd",status:"completed",exitCode:0}});',
+        ' event("item/completed",{item:{type:"agentMessage",text:' + JSON.stringify(reply) + '}});',
+        ' event("turn/completed",{turn:{id:turnId,status:"completed"}});',
+        '});',
         '});'
       ].join('\n'),
       { mode: 0o700 }
@@ -337,6 +350,13 @@ for (const configured of [false, true]) test(
     for (let i = 1; i <= 2; i++) {
       await page.locator('#task').fill('请阅读 **第 ' + i + ' 节**' + (i === 2 ? '，并列出其中的重要结论。' : ''));
       await page.locator('#runTask').click();
+      if (i === 1) {
+        const prompt = page.locator('#turnApproval[open]');
+        assert.equal(await prompt.locator('pre').innerText(), 'pwd');
+        assert.equal(await prompt.locator('h2').innerText(), '允许执行这条命令？');
+        await prompt.locator('button[value="accept"]').click();
+        await prompt.waitFor({ state: 'hidden' });
+      }
       if (i === 2) {
         await page.waitForFunction(() => document.querySelector('.pending [data-tool-activity-run="2"]'));
         assert.deepEqual(await checkUsage(), previousUsage);
@@ -349,6 +369,7 @@ for (const configured of [false, true]) test(
         }
         await page.reload();
         await page.waitForFunction(() => document.querySelector('.pending [data-tool-activity-run="2"]'));
+        await page.waitForFunction(() => document.querySelector('.pending .role-assistant')?.textContent.includes('Checking the second section'));
         await trace.click();
         await check(previousId, requests[0]);
         assert.match(await page.locator('.cx-handoff').innerText(), /第 1 轮/);
@@ -369,6 +390,7 @@ for (const configured of [false, true]) test(
         file,
         [
           { type: 'session_meta', payload: { id: thread } },
+          { type: 'turn_context', payload: { turn_id: 'turn-' + i } },
           {
             type: 'event_msg',
             payload: {
@@ -490,7 +512,7 @@ test('workspace without wire capture: tool link, native inputs, token estimates,
   ];
   await fs.writeFile(bin, '#!/usr/bin/env node\nfor(const event of ' + JSON.stringify(cli) +
     ') console.log(JSON.stringify(event));\n', { mode: 0o700 });
-  const service = await startServer({ port: 0, options: { proxy: false, codexHome: root, configPath, codexBin: bin, workdir: root } });
+  const service = await startServer({ port: 0, options: { runner: 'exec', proxy: false, codexHome: root, configPath, codexBin: bin, workdir: root } });
   const url = 'http://127.0.0.1:' + service.server.address().port;
   let browser;
   t.after(async () => {

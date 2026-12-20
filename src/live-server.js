@@ -10,6 +10,7 @@ import { createRequire } from 'node:module';
 import { WebSocketServer, WebSocket } from 'ws';
 import { isLikelyTaskText } from './live/command.js';
 import { TerminalSession, inspectWorkspace, mirrorWorkspace } from './live/terminal-session.js';
+import { AppServerSession } from './live/app-server-session.js';
 import { accumulateCodexStats, createCodexEventParser, defaultCodexStats } from './live/codex-events.js';
 import { createDelivery, streamSnapshot } from './live/event-delivery.js';
 import { deriveModelTraceEvents } from './live/model-trace.js';
@@ -19,7 +20,7 @@ import { routeCodexCommand } from './live/inference-route.js';
 import { DEFAULT_MAX_BODY_BYTES, DEFAULT_MAX_WS_BYTES, DEFAULT_MAX_JSON_BYTES } from './live/proxy/constants.js';
 import { readLocalModels } from './live/local-models.js';
 import { resolveCodexBinary } from './live/codex-binary.js';
-import { createNativeContextReader } from './live/native-context.js';
+import { createNativeContextReader, nativeThreadIdPattern } from './live/native-context.js';
 import { createNativeTraceReader } from './live/native-trace.js';
 import { createCaptureBuffer } from './live/capture-buffer.js';
 import { countEvidenceDrops } from '../public/capture-retention.js';
@@ -146,8 +147,6 @@ export function resolveRequestedModel(model, defaultModel = '') {
   }
   return typeof defaultModel === 'string' ? defaultModel.trim() : '';
 }
-
-const nativeThreadIdPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 
 function validateNativeTask(message) {
   if (message.conversation || message.compact_request || message.slash_command === '/compact') {
@@ -465,6 +464,8 @@ export function assertReadableAttachments(attachments = []) {
 }
 
 export async function startServer({ host = '127.0.0.1', port = 3789, options = {} } = {}) {
+  const runner = options.runner ?? 'app-server';
+  if (!['app-server', 'exec'].includes(runner)) throw new Error('Expected --runner app-server or exec.');
   const codexBin = resolveCodexBinary(options.codexBin);
   const app = express();
   const maxEvents = Number.parseInt(String(options.maxEvents || 3000), 10);
@@ -545,6 +546,9 @@ export async function startServer({ host = '127.0.0.1', port = 3789, options = {
             nativeSession = { ...nativeSession, thread_id: threadId };
             broadcast({ type: 'native.session', native_session: nativeSession });
           }
+          if (event.type === 'turn.started' && event.payload?.source === 'app-server') {
+            nativeSession.turn_id = event.payload.turn_id;
+          }
           if (event.type === 'turn.failed') {
             const error = event.payload?.error;
             const detail = typeof error === 'string' ? error : error?.message || event.payload?.message;
@@ -576,6 +580,7 @@ export async function startServer({ host = '127.0.0.1', port = 3789, options = {
     responseTimeoutMs: options.responseTimeoutMs,
     openAiOrigin: options.openAiOrigin, chatgptOrigin: options.chatgptOrigin,
     getRunId: () => terminal.getStatus().state === 'running' ? activeRunId : 0,
+    getAppRunId: exchange => appServer.runForExchange(exchange),
     onEvent(event) {
       if (!threadFailure || event.runId !== activeRunId) pushEvent(event);
     },
@@ -591,7 +596,7 @@ export async function startServer({ host = '127.0.0.1', port = 3789, options = {
   proxy.eventSeq = events.reduce((max, event) => Math.max(max, Number(event.id.match(/^network-\d+-(\d+)$/)?.[1]) || 0), 0);
 
   let failedRunRecorded = null;
-  const terminal = new TerminalSession({
+  const callbacks = {
     codexBin,
     defaultCwd: path.resolve(String(options.workdir || process.cwd())),
     onOutput(output) {
@@ -627,8 +632,14 @@ export async function startServer({ host = '127.0.0.1', port = 3789, options = {
       }
       broadcast({ type: 'status', runId:activeRunId, status });
     }
+  };
+  const shell = new TerminalSession(callbacks);
+  const appServer = new AppServerSession({
+    ...callbacks, version, codexHome: options.codexHome,
+    onApproval: approval => broadcast({ type: 'app.approval', approval }),
+    onDelta: (runId, itemId, delta) => broadcast({ type: 'app.delta', runId, itemId, delta })
   });
-
+  let terminal = runner === 'app-server' ? appServer : shell;
   const sockets = new Set();
 
   resetTimeline(activeRunId);
@@ -693,8 +704,19 @@ export async function startServer({ host = '127.0.0.1', port = 3789, options = {
     const threadId = nativeSession?.thread_id;
     const runId = nativeSession?.run_id;
     if (!threadId || req.query.thread_id !== threadId) return res.status(404).json({ available: false });
-    const context = await readNativeContext(threadId);
+    // The rollout file can still describe the preceding turn. Prefer the
+    // live usage notification and never relabel an old count as this run.
+    const appTurn = nativeSession.runner === 'app-server';
+    const liveUsage = () => events.findLast(e => e.runId === runId && e.type === 'native.context' &&
+      e.payload?.thread_id === threadId && e.payload.source === 'app-server')?.payload;
+    res.set('Cache-Control', 'no-store');
+    if (appTurn && !nativeSession.turn_id) return res.json({ available: false });
+    const context = (appTurn && liveUsage()) || await readNativeContext(threadId, nativeSession.turn_id);
     if (nativeSession?.thread_id !== threadId || nativeSession?.run_id !== runId) return res.status(409).json({ available: false });
+    if (appTurn) {
+      const current = liveUsage();
+      if (current) return res.json({ available: true, context: current });
+    }
     if (context) {
       // A resumed thread may still end with the previous turn's token_count.
       const key = JSON.stringify(context);
@@ -703,7 +725,7 @@ export async function startServer({ host = '127.0.0.1', port = 3789, options = {
         pushLocalEvent({ type: 'native.context', category: 'system', summary: 'Native Codex context window snapshot', payload: context });
       }
     }
-    res.set('Cache-Control', 'no-store').json({ available: Boolean(context), context });
+    res.json({ available: Boolean(context), context });
   });
 
   app.get('/api/proxy/connection', (_req, res) => {
@@ -825,7 +847,8 @@ export async function startServer({ host = '127.0.0.1', port = 3789, options = {
 
   app.get('/api/status', (_req, res) => {
     res.set('Cache-Control', 'no-store').json({
-      version,
+      version, runner,
+      app_server: appServer.runtime(),
       native_session: nativeSession,
       capture: captureStatus(),
       runId: activeRunId,
@@ -856,15 +879,26 @@ export async function startServer({ host = '127.0.0.1', port = 3789, options = {
   });
 
   const server = http.createServer(app);
+  server.once('close', () => appServer.close());
 
-  const wss = new WebSocketServer({ server, path: '/ws/terminal' });
+  const wss = new WebSocketServer({
+    server, path: '/ws/terminal',
+    // A different website must not be able to act on a pending approval.
+    verifyClient({ origin, req }) {
+      if (origin === undefined) return true;
+      try {
+        const url = new URL(origin);
+        return ['http:', 'https:'].includes(url.protocol) && url.host === req.headers.host;
+      } catch { return false; }
+    }
+  });
 
   wss.on('connection', (ws, req) => {
     sockets.add(ws);
     ws.on('error',()=>sockets.delete(ws));
     snapshot(ws, {
       type: 'snapshot',
-      version,
+      version, runner, approval: appServer.approval(), partialReply: appServer.active?.reply,
       native_session: nativeSession,
       capture: captureStatus(),
       runId: activeRunId,
@@ -904,24 +938,27 @@ export async function startServer({ host = '127.0.0.1', port = 3789, options = {
         try {
           validateNativeTask(message);
           assertReadableAttachments(message.attachments);
-          const rawCommand = buildStartCommand(message, codexBin);
-          const runId = activeRunId + 1;
-          resetTimeline(runId);
-          activeSubmissionId = submissionId;
-          attemptRunId = runId;
           const attachments = normalizeSessionAttachments(message.attachments);
           const explicitCommand = typeof message.command === 'string' ? message.command.trim() : '';
           const taskInput = typeof message.task === 'string' ? message.task.trim() : '';
           const isTaskRequest = Boolean(taskInput || (!explicitCommand && attachments.length) || (explicitCommand && isLikelyTaskText(explicitCommand)));
+          const useApp = isTaskRequest && runner === 'app-server';
+          const rawCommand = useApp ? shellArg(codexBin) + ' app-server' : buildStartCommand(message, codexBin);
+          terminal = useApp ? appServer : shell;
+          const runId = activeRunId + 1;
+          resetTimeline(runId);
+          activeSubmissionId = submissionId;
+          attemptRunId = runId;
           const resolvedTask = isTaskRequest ? buildResolvedTaskPrompt(message) : null;
           const resolvedModel = resolveRequestedModel(message.model, systemDefaults.model);
-          const route = routeCodexCommand(rawCommand, { proxy, enabled: proxyStatus.enabled, configPath, codexBin, runId });
+          const route = routeCodexCommand(rawCommand, { proxy, enabled: proxyStatus.enabled, configPath, codexBin, runId: useApp ? 'app' : runId });
           const { command } = route;
-          const closeStdin = shouldCloseStdin(message, command);
+          const closeStdin = !useApp && shouldCloseStdin(message, command);
           const extraEnv = buildProxyEnv(proxyStatus);
           const requestedCwd = message.cwd ? String(message.cwd) : undefined;
           nativeSession = isTaskRequest ? {
             run_id: runId,
+            runner,
             submission_id:activeSubmissionId,
             thread_id: message.thread_id || null,
             cwd: path.resolve(requestedCwd || terminal.defaultCwd),
@@ -936,6 +973,7 @@ export async function startServer({ host = '127.0.0.1', port = 3789, options = {
               : `Start command: ${truncateText(command, 140)}`,
             payload: {
               mode: nativeSession?.mode || 'command',
+              runner: isTaskRequest ? runner : 'terminal',
               submission_id:activeSubmissionId,
               thread_id: nativeSession?.thread_id || null,
               history_source: 'codex-native-session',
@@ -955,6 +993,7 @@ export async function startServer({ host = '127.0.0.1', port = 3789, options = {
           });
 
           const status = terminal.start({
+            runId, threadId: message.thread_id, task: resolvedTask, model: resolvedModel, route, attachments,
             command,
             cwd: requestedCwd,
             closeStdin,
@@ -964,7 +1003,7 @@ export async function startServer({ host = '127.0.0.1', port = 3789, options = {
 
           pushLocalEvent({
             type: 'session.started',
-            summary: status?.pid ? `Process started (pid ${status.pid})` : 'Process started',
+            summary: useApp ? `Codex app-server turn (pid ${status.pid})` : `Process started (pid ${status.pid})`,
             payload: {
               command: status?.command || command,
               cwd: status?.cwd || requestedCwd || null,
@@ -1005,16 +1044,22 @@ export async function startServer({ host = '127.0.0.1', port = 3789, options = {
         return;
       }
 
-      if (['stop', 'input', 'resize'].includes(message.type) &&
+      if (['stop', 'input', 'resize', 'app.approval'].includes(message.type) &&
           ((message.runId != null && message.runId !== activeRunId) ||
            (message.submission_id != null && message.submission_id !== activeSubmissionId))) {
         sendOrdered(ws, { type: 'error', code: 'STALE_RUN', action: message.type,
           message: 'Task changed. The current task was not modified.' });
         return;
       }
+      if (message.type === 'app.approval') {
+        if (message.runId !== activeRunId || !appServer.decide(message.token, message.decision)) {
+          sendOrdered(ws, { type: 'error', action: 'app.approval', message: 'This approval is no longer pending.' });
+        }
+        return;
+      }
       if (message.type === 'input') {
         const data = typeof message.data === 'string' ? message.data : '';
-        const ok = terminal.write(data);
+        const ok = terminal === shell && shell.write(data);
         if (!ok) {
           sendOrdered(ws, { type: 'error', action: 'input', message: 'terminal not running' });
         }
@@ -1022,7 +1067,7 @@ export async function startServer({ host = '127.0.0.1', port = 3789, options = {
       }
 
       if (message.type === 'resize') {
-        terminal.resize(message.cols, message.rows);
+        if (terminal === shell) shell.resize(message.cols, message.rows);
         return;
       }
 
@@ -1122,6 +1167,7 @@ export async function startServer({ host = '127.0.0.1', port = 3789, options = {
       sockets.clear();
     },
     async stopProxy() {
+      await appServer.close();
       await proxy.stop();
     },
     async flushCapture() {

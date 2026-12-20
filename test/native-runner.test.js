@@ -21,7 +21,7 @@ console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:1,output_t
     { type: 'session_meta', payload: { id: threadId } },
     { type: 'event_msg', payload: { type: 'token_count', info: { last_token_usage: { total_tokens: 42 }, model_context_window: 1000 } } }
   ].map(JSON.stringify).join('\n') + '\n');
-  const app = await startServer({ port: 0, options: { proxy: false, codexBin: bin, codexHome: cwd, workdir: cwd, maxEvents: 20 } });
+  const app = await startServer({ port: 0, options: { runner: 'exec', proxy: false, codexBin: bin, codexHome: cwd, workdir: cwd, maxEvents: 20 } });
   const url = `http://127.0.0.1:${app.server.address().port}`;
   const ws = new WebSocket(url.replace('http:', 'ws:') + '/ws/terminal');
   const messages = [];

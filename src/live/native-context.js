@@ -1,17 +1,22 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
-const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+export const nativeThreadIdPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const finite = (value) => Number.isFinite(value) && value >= 0 ? value : null;
 
-export function extractContextMetadata(lines, threadId) {
+export function extractContextMetadata(lines, threadId, expectedTurn) {
   let latest = null;
   let model = null;
+  let turnId;
   for (const line of lines) {
     let record;
     try { record = JSON.parse(line); } catch { continue; }
-    if (record.type === 'turn_context' && typeof record.payload?.model === 'string') model = record.payload.model;
+    if (record.type === 'turn_context' || (record.type === 'event_msg' && record.payload?.type === 'task_started')) {
+      turnId = record.payload?.turn_id;
+      if (typeof record.payload?.model === 'string') model = record.payload.model;
+    }
     if (record.type !== 'event_msg' || record.payload?.type !== 'token_count') continue;
+    if (expectedTurn && turnId !== expectedTurn) continue;
     const info = record.payload.info;
     if (finite(info?.last_token_usage?.total_tokens) == null) continue;
     latest = {
@@ -31,7 +36,7 @@ export function extractContextMetadata(lines, threadId) {
 
 export function createRolloutLocator(sessionsRoot, paths = new Map()) {
   return async function locate(threadId) {
-    if (!UUID.test(threadId || '')) return null;
+    if (!nativeThreadIdPattern.test(threadId || '')) return null;
     if (paths.has(threadId)) return paths.get(threadId);
     const pending = [sessionsRoot];
     let count = 0;
@@ -52,8 +57,8 @@ export function createRolloutLocator(sessionsRoot, paths = new Map()) {
 export function createNativeContextReader(sessionsRoot) {
   const paths = new Map();
   const locate = createRolloutLocator(sessionsRoot, paths);
-  return async (threadId) => {
-    if (!UUID.test(threadId || '')) return null;
+  return async (threadId, expectedTurn) => {
+    if (!nativeThreadIdPattern.test(threadId || '')) return null;
     const file = await locate(threadId);
     if (!file) return null;
     let handle;
@@ -71,7 +76,7 @@ export function createNativeContextReader(sessionsRoot) {
       const lines = tail.subarray(0, bytesRead).toString('utf8').split('\n');
       if (stat.size > size) lines.shift();
       lines.pop(); // An unterminated line may still be in flight.
-      const metadata = extractContextMetadata(lines, threadId);
+      const metadata = extractContextMetadata(lines, threadId, expectedTurn);
       return metadata ? { ...metadata, source_file: path.relative(sessionsRoot, file) } : null;
     } catch { paths.delete(threadId); return null; }
     finally { await handle?.close(); }

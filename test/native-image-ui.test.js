@@ -88,6 +88,8 @@ for (const direct of [false, true]) test('image end-to-end: browser upload, real
     document.querySelector('.role-assistant')?.textContent.includes('Local image fixture reply 1.'));
   const first = await fetch(`${url}/api/snapshot`).then(res => res.json());
   assert.equal(first.status.exitCode, 0);
+  assert.equal(first.status.transport, 'app-server');
+  assert.ok(first.status.pid > 0);
   assert.ok(first.events.find(event => event.type === 'session.request').payload.injected_base_urls['model_providers.fixture.base_url']);
   const attachment = first.events.find(event => event.type === 'session.request').payload.attachments[0];
   assert.deepEqual(await fs.readFile(attachment.path), png, 'Upload preserves image bytes');
@@ -101,6 +103,12 @@ for (const direct of [false, true]) test('image end-to-end: browser upload, real
     [...document.querySelectorAll('.role-assistant')].some(el => el.textContent.includes('Local image fixture reply 2.')));
   const second = await fetch(`${url}/api/snapshot`).then(res => res.json());
   assert.equal(second.native_session.thread_id, first.native_session.thread_id);
+  assert.equal(second.status.pid, first.status.pid);
+  assert.deepEqual(second.events.filter(e => e.type === 'thread.started').map(e => [e.payload.method, e.payload.reused]),
+    [['thread/start', false], [null, true]]);
+  assert.deepEqual(second.events.filter(e => e.type === 'native.context').map(e => [e.runId, e.payload.used_tokens]),
+    [[1, 105], [2, 105]]);
+  assert.deepEqual(second.events.filter(e => e.type === 'model.request').map(e => e.runId), [1, 2]);
   assert.equal(requests.length, 2);
   assert.ok(requests[1].input.some(item => item.content?.some(part => part.type === 'input_image')), 'Native resume retains the original image');
   assert.deepEqual(second.events.filter(event => event.type === 'model.request').map(event => event.payload.request_body), requests);

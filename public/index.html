@@ -12,6 +12,15 @@
     <link rel="stylesheet" href="/i18n.css" />
   </head>
   <body data-input-theme="dark">
+    <dialog id="turnApproval" aria-labelledby="approvalTitle">
+      <h2 id="approvalTitle" data-i18n="approval.command">允许执行这条命令？</h2>
+      <p data-i18n-ignore></p>
+      <pre tabindex="0"></pre>
+      <form method="dialog">
+        <button value="decline" autofocus data-i18n="approval.decline">拒绝</button>
+        <button value="accept" data-i18n="approval.accept">仅允许本次</button>
+      </form>
+    </dialog>
     <main class="shell">
       <section class="workspace-nav">
         <div class="workspace-nav-head">

@@ -19,6 +19,7 @@ program
   .option('-p, --port <port>', 'server port', '3789')
   .option('-H, --host <host>', 'server host', '127.0.0.1')
   .option('--codex-bin <path>', 'codex executable path (default: app runtime when available, otherwise PATH)')
+  .option('--runner <mode>', 'web workspace runner: app-server (persistent) or exec (compatibility)', 'app-server')
   .option('--max-events <n>', 'soft event budget (context prioritized until the byte cap)', '3000')
   .option('--max-capture-mb <n>', 'retained event budget in MiB (oldest first)', '256')
   .option('--response-timeout-ms <ms>', 'upstream response inactivity timeout', '180000')
@@ -71,6 +72,7 @@ program
       port,
       options: {
         codexBin: options.codexBin,
+        runner: options.runner,
         workdir,
         maxEvents, maxCaptureBytes, responseTimeoutMs,
         captureFile: options.persistCapture === false ? null : path.resolve(options.captureFile || path.join(workdir, '.codex-viewer', `capture-${port}.json`)),

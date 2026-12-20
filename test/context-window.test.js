@@ -11,6 +11,13 @@ const thread = '01234567-89ab-cdef-0123-456789abcdef';
 const token = (used = 20436) => ({ type: 'event_msg', timestamp: '2026-12-12T12:00:00Z', payload: { type: 'token_count', info: { model_context_window: 475000, total_token_usage: { total_tokens: 97205 }, last_token_usage: { total_tokens: used, input_tokens: used - 15, output_tokens: 15, cached_input_tokens: 10000 } } } });
 const lines = (items) => items.map(JSON.stringify);
 
+test('a delayed rollout from the preceding turn cannot supply the new turn usage', () => {
+  const previous = { type: 'turn_context', payload: { turn_id: 'a' } };
+  const current = { type: 'turn_context', payload: { turn_id: 'b' } };
+  assert.equal(extractContextMetadata(lines([previous, token(), current]), thread, 'b'), null);
+  assert.equal(extractContextMetadata(lines([previous, token(), current, token(12)]), thread, 'b').used_tokens, 12);
+});
+
 test('native metadata uses latest context usage, not session totals or unrelated text', () => {
   const result = extractContextMetadata(lines([{ type: 'turn_context', payload: { model: 'local-model', secret: 'never export' } }, token(19000), token(), { type: 'message', content: 'not metadata' }]), thread);
   assert.equal(result.used_tokens, 20436);

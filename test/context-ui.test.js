@@ -671,10 +671,10 @@ test('context browser: streaming contrast, native request navigation and live fo
       await overview.click();
       await openGroup('registry');
       const rows = page.locator('.cx-registry-row');
-      assert.deepEqual(await rows.locator('strong').allTextContents(), ['初始工具目录 · 2 个命名空间', '注册', '移除', '重新注册']);
+      assert.deepEqual(await rows.locator('strong').allTextContents(), ['初始工具目录 · 2 个命名空间', '新增声明', '移除声明', '恢复声明']);
       await page.locator('#contextNodeSearch').fill('mcp__rea');
       assert.equal(await page.locator('[data-context-directory="registry"] .cx-node').count(), 3);
-      assert.deepEqual(await rows.locator('strong').allTextContents(), ['注册', '移除', '重新注册']);
+      assert.deepEqual(await rows.locator('strong').allTextContents(), ['新增声明', '移除声明', '恢复声明']);
       assert.deepEqual((await copy()).context.input, [...input, ...next.payload.request_body.input]);
       await page.locator('#contextNodeSearch').fill('');
       await page.setViewportSize({ width: 1360, height: 930 });
@@ -693,7 +693,7 @@ test('context browser: streaming contrast, native request navigation and live fo
       assert.equal(await page.locator('.cx-provenance [data-context-request]').getAttribute('data-context-request'), next.id);
       await page.locator('.cx-layer-links [data-context-group="registry"]').click();
       await page.locator('#languageToggle').click();
-      assert.equal(await rows.last().locator('strong').innerText(), 'Re-register');
+      assert.equal(await rows.last().locator('strong').innerText(), 'Declaration restored');
       await page.setViewportSize({ width: 390, height: 844 });
       await rows.last().scrollIntoViewIfNeeded();
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
@@ -703,7 +703,7 @@ test('context browser: streaming contrast, native request navigation and live fo
       assert.deepEqual((await copy()).context.input, [...input, ...next.payload.request_body.input]);
       await page.locator('.cx-scope [data-context-scope="sent"]').click();
       await openGroup('registry');
-      assert.deepEqual(await rows.locator('strong').allTextContents(), ['注册']);
+      assert.deepEqual(await rows.locator('strong').allTextContents(), ['新增声明']);
       assert.deepEqual(await copy(), next.payload.request_body);
       await page.locator('.cx-scope [data-context-scope="linked"]').click();
       assert.deepEqual(errors, []);
@@ -746,7 +746,9 @@ test('context browser: streaming contrast, native request navigation and live fo
       assert.equal(await rows.count(), 12);
       assert.match(await rows.nth(8).innerText(), /进度说明/);
       assert.match(await rows.nth(10).innerText(), /custom_tool_call_output/);
-      assert.match(await rows.nth(11).innerText(), /注册 · 9 个命名空间/);
+      assert.match(await rows.nth(11).innerText(), /新增声明 · 9 个命名空间/);
+      assert.equal(await rows.nth(10).locator('.cx-sequence-state').innerText(), '请求 02 · 本次发送');
+      assert.equal(await rows.nth(11).locator('.cx-sequence-state').innerText(), '请求 02 · 本次发送');
       assert.match(await rows.nth(11).innerText(), /工具注册表 · input\[1\]/);
       assert.equal(await page.locator('.cx-reply').count(), 0);
       const before = await copy();
@@ -771,6 +773,8 @@ test('context browser: streaming contrast, native request navigation and live fo
       await page.locator('[data-jump-reply]').click();
       assert.match(await rows.nth(8).innerText(), /Progress update/);
       assert.match(await rows.nth(11).innerText(), /Tool Registry · input\[1\]/);
+      assert.match(await rows.nth(11).innerText(), /Declaration added/);
+      assert.equal(await rows.nth(11).locator('.cx-sequence-state').innerText(), 'Request 02 · Sent this time');
       assert.match(await reply.innerText(), /Model reply/);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
       if (process.env.UI_SCREENSHOT_DIR) await page.screenshot({ path: `${process.env.UI_SCREENSHOT_DIR}/registry-reply-mobile.png` });
@@ -792,7 +796,7 @@ test('context browser: streaming contrast, native request navigation and live fo
       await emit(later);
       await rows.nth(14).waitFor({ timeout: 4000 });
       assert.match(await rows.nth(12).innerText(), /最终回答/);
-      assert.match(await rows.nth(13).innerText(), /移除 · service_1/);
+      assert.match(await rows.nth(13).innerText(), /移除声明 · service_1/);
       assert.match(await rows.nth(14).innerText(), /Check again/);
       assert.equal(await page.locator('.cx-reply').count(), 0);
       assert.deepEqual((await copy()).context.input, later.payload.request_body.input);
@@ -846,6 +850,42 @@ test('context browser: streaming contrast, native request navigation and live fo
       await page.locator('#followEvents').check();
       await page.locator('#traceSessionScope').selectOption('conversation');
       await deliver({ type: 'status', status: { state: 'exited', cwd, exitCode: 0 } });
+      assert.deepEqual(errors, []);
+    });
+    await suite.test('mixed registry actions share one wire block, not search matches or copied text', async () => {
+      const add = 'Added deferred tool namespaces:\n- alpha: Read';
+      const remove = 'Removed deferred tool namespaces:\n- beta: Inspect';
+      const input = [{ role: 'developer', content: [{ type: 'input_text', text: `<tools>\n${add}\n${remove}\n</tools>` }] }];
+      const mixed = req('mixed-registry', input);
+      await page.locator('#traceSessionScope').selectOption('all');
+      await deliver({ type: 'snapshot', runId: 42, status: { state: 'exited', cwd }, events: [mixed] });
+      await page.locator('.cx-scope [data-context-scope="linked"]').click();
+      assert.equal(await page.locator('.cx-sequence > li').count(), 1);
+      assert.equal(await page.locator('.cx-input-map button').count(), 1);
+      await page.locator('.cx-overview-counts [data-context-group="registry"]').click();
+      const rows = page.locator('.cx-registry-row');
+      assert.deepEqual(await rows.locator('strong').allTextContents(), ['新增声明', '移除声明']);
+      assert.deepEqual(await rows.locator('code').allTextContents(), ['alpha', 'beta']);
+      await page.locator('#languageToggle').click();
+      assert.deepEqual(await rows.locator('strong').allTextContents(), ['Declaration added', 'Declaration removed']);
+      await page.locator('#languageToggle').click();
+      for (const [name, section] of [['alpha', add], ['beta', remove]]) {
+        await page.locator('#contextNodeSearch').fill(name);
+        assert.equal(await rows.count(), 1);
+        await rows.click();
+        await page.locator('[data-context-copy]').click();
+        assert.equal(await page.evaluate(() => window.copied), section);
+        assert.deepEqual(JSON.parse(await page.locator('.cx-raw pre').textContent()), input[0]);
+        await page.locator('.cx-layer-links [data-context-group="registry"]').click();
+      }
+      await page.locator('#contextNodeSearch').fill('');
+      const snapshot = await copy();
+      assert.equal(snapshot.metrics.context_input_items, 1);
+      assert.deepEqual(snapshot.context.input, input);
+      await page.locator('.cx-scope [data-context-scope="sent"]').click();
+      assert.deepEqual(await copy(), mixed.payload.request_body);
+      await page.locator('.cx-scope [data-context-scope="linked"]').click();
+      await page.locator('#traceSessionScope').selectOption('conversation');
       assert.deepEqual(errors, []);
     });
     await suite.test('private capture replay: every PDF inference export matches the independently audited input', {

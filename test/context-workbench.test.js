@@ -183,9 +183,81 @@ test('one developer input with two registry notices shows both exact paths in th
     const view = inspectRequestContext([request('a', { input })], 'a', { scope });
     const list = renderContextWorkbench(view).html.split('<ol class="cx-sequence">')[1].split('</ol>')[0];
     assert.equal((list.match(/<li /g) || []).length, 1);
-    assert.match(list, /注册[\s\S]*input\[0\]\.content\[0\][\s\S]*移除[\s\S]*input\[0\]\.content\[1\]/);
+    assert.match(list, /新增声明[\s\S]*input\[0\]\.content\[0\][\s\S]*移除声明[\s\S]*input\[0\]\.content\[1\]/);
     assert.deepEqual(view.input, input);
   }
+});
+
+test('a deferred namespace after a tool result keeps its actual wire source on later turns', () => {
+  const result = { type: 'custom_tool_call_output', call_id: 'probe', output: 'ok' };
+  const declaration = { role: 'developer', content: '<tools>Added deferred tool namespaces:\n- mcp__rea: Inspect\n</tools>' };
+  const done = id => ({ id, runId: 1, type: 'model.response.completed', payload: { response: { id, output: [] } } });
+  for (const together of [true, false]) {
+    const events = [
+      request('first', { input: together ? [] : [result] }), done('a'),
+      request('second', { previous_response_id: 'a', input: together ? [result, declaration] : [declaration] }), done('b'),
+      request('third', { previous_response_id: 'b', input: [{ role: 'user', content: 'continue' }] })
+    ];
+    const view = inspectRequestContext(events, 'third', { scope: 'linked' });
+    const { html, nodes } = renderContextWorkbench(view);
+    const row = html.split('<ol class="cx-sequence">')[1].split('</ol>')[0];
+    assert.match(row, /新增声明 · mcp__rea[\s\S]*请求 02 · 历史输入/);
+    assert.equal(view.sentInput.length, 1);
+    assert.equal(view.input[1], declaration);
+    const entry = nodes.find(n => n.group === 'registry');
+    for (const selectedNode of ['input:1', entry.id]) {
+      const detail = renderContextWorkbench(view, { selectedNode }).html;
+      assert.equal(detail.includes('同一请求中，工具回传在前'), together);
+      assert.match(detail, /这条声明不代表调用了列出的工具/);
+    }
+  }
+});
+
+test('one tools block keeps distinct additions and removals in source order without splitting the input', () => {
+  for (const [reversed, suffix] of [[false, ' deferred tool namespaces'], [true, ' deferred tool namespaces'], [true, '']]) {
+    const add = 'Added' + suffix + ':\n- alpha: Inspect\n- beta: Read';
+    const remove = 'Removed' + suffix + ':\n- gamma: Old';
+    const sections = reversed ? [remove, add] : [add, remove];
+    const text = '<tools>\n' + sections.join('\n') + '\n</tools>';
+    const input = [{ role: 'developer', content: [{ type: 'input_text', text }] }];
+    const body = { input };
+    const original = structuredClone(body);
+    for (const scope of ['linked', 'sent']) {
+      const view = inspectRequestContext([request('mixed', body)], 'mixed', { scope });
+      const nodes = buildContextNodes(view);
+      const changes = nodes.filter(node => node.group === 'registry');
+      assert.deepEqual(changes.map(node => node.action), reversed ? ['remove', 'add'] : ['add', 'remove']);
+      assert.deepEqual(changes.find(node => node.action === 'add').names, ['alpha', 'beta']);
+      assert.deepEqual(changes.find(node => node.action === 'remove').names, ['gamma']);
+      assert.equal(new Set(changes.map(node => node.id)).size, 2);
+      assert.deepEqual(changes.map(node => text.slice(node.start, node.end)), sections);
+      assert.deepEqual(changes.map(node => node.value), sections);
+      assert.deepEqual(nodes.filter(node => node.group === 'input').map(node => node.value), input);
+      assert.ok(changes.every(node => node.inputIndex === 0 && node.requestId === 'mixed' && node.source === 'input[0]'));
+      assert.equal(view.requestMetrics.get('mixed').context_input_items, 1);
+      assert.deepEqual(view.body, original);
+    }
+  }
+});
+
+test('mixed changes track restorations across blocks and referenced requests, not quoted text', () => {
+  const content = '<tools>\r\nRemoved deferred tool namespaces:\r\n- alpha\r\nAdded deferred tool namespaces:\r\n- beta: Removed deferred tool namespaces:\r\n</tools>';
+  const restore = '<tools>Added deferred tool namespaces:\n- alpha: Restored\n</tools>';
+  const first = request('first', { input: [
+    { role: 'user', content }, { role: 'developer', content: [
+      { type: 'input_text', text: '<permissions>Rules</permissions>' }, { type: 'input_text', text: content }
+    ] }
+  ] });
+  const second = request('second', { previous_response_id: 'response', input: [{ role: 'developer', content: restore }] });
+  const sequence = [first, { id: 'done', type: 'model.response.completed', runId: 1,
+    payload: { response: { id: 'response', output: [] } } }, second];
+  const changes = scope => buildContextNodes(inspectRequestContext(sequence, 'second', { scope }))
+    .filter(node => node.group === 'registry');
+  const linked = changes('linked');
+  assert.deepEqual(linked.map(node => node.action), ['remove', 'add', 'restore']);
+  assert.deepEqual(linked.map(node => node.names), [['alpha'], ['beta'], ['alpha']]);
+  assert.deepEqual(linked.map(node => node.source), ['input[1].content[1]', 'input[1].content[1]', 'input[0]']);
+  assert.deepEqual(changes('sent').map(node => node.action), ['add']);
 });
 
 test('reasoning previews show only provided public summaries, not encrypted fields', () => {

@@ -5,15 +5,17 @@ import { createRolloutLocator } from './native-context.js';
 
 // Only response items belonging to the selected thread through this turn.
 // This is a local record, never a model.request or a replacement wire body.
-export function selectNativeTrace(records, { thread, cwd, start, end }) {
+export function selectNativeTrace(records, { thread, cwd, start, end, appTurnId }) {
   const meta = records[0];
-  if (meta?.type !== 'session_meta' || meta.payload?.id !== thread || meta.payload.source !== 'exec') return null;
+  if (meta?.type !== 'session_meta' || meta.payload?.id !== thread) return null;
+  const fromViewer = appTurnId && meta.payload.source === 'vscode' && meta.payload.originator === 'codex_viewer';
+  if (meta.payload.source !== 'exec' && !fromViewer) return null;
   const starts = records.filter(row => row.type === 'event_msg' && row.payload?.type === 'task_started');
   const candidates = starts.filter(row => Date.parse(row.timestamp) >= start && Date.parse(row.timestamp) <= end);
   if (candidates.length !== 1) return null;
   const boundary = candidates[0];
   const turnId = boundary.payload.turn_id;
-  if (!turnId) return null;
+  if (!turnId || (appTurnId && appTurnId !== turnId)) return null;
   let items = [];
   let selected = false;
   let verified = false;
@@ -61,6 +63,13 @@ export function createNativeTraceReader(root) {
     if (starts.length !== 1 || threads.length !== 1 || !stop) return null;
     const request = starts[0].payload;
     const thread = threads[0].payload?.thread_id;
+    let appTurnId;
+    if (request.runner === 'app-server') {
+      const turns = run.filter(e => e.type === 'turn.started' && e.stream === 'stdout' &&
+        e.payload?.source === 'app-server' && e.payload.thread_id === thread);
+      if (turns.length !== 1 || !turns[0].payload.turn_id) return null;
+      appTurnId = turns[0].payload.turn_id;
+    }
     if (request.submission_id !== submission || !['native-new', 'native-resume'].includes(request.mode) ||
         (request.thread_id && request.thread_id !== thread) || !request.cwd) return null;
     if (run.some(e => e.type === 'model.request' && e.payload?.request_body && e.payload.request_body.generate !== false &&
@@ -77,7 +86,7 @@ export function createNativeTraceReader(root) {
       const bytes = Buffer.alloc(stat.size);
       const { bytesRead } = await handle.read(bytes, 0, stat.size, 0);
       const records = bytes.subarray(0, bytesRead).toString('utf8').split('\n').slice(0, -1).filter(Boolean).map(JSON.parse);
-      return selectNativeTrace(records, { thread, cwd: request.cwd,
+      return selectNativeTrace(records, { thread, cwd: request.cwd, appTurnId,
         start: Date.parse(starts[0].timestamp), end: Date.parse(stop.timestamp) });
     } catch {
       return null;
