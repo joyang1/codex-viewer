@@ -2,7 +2,7 @@ import { buildContextExport, formatContextJson } from './context-export.js';
 import { renderJsonTree } from './json-tree.js';
 import { requestTransportMode } from './harness-evidence.js';
 import { declarationNodes, directoryEntries } from './context-declarations.js';
-import { instructionLayer } from './context-instructions.js';
+import { instructionLayers } from './context-instructions.js';
 import { getLocale } from './i18n.js';
 
 // Called only for app-authored chrome, never captured content.
@@ -52,13 +52,17 @@ export function buildContextNodes(context) {
     const multiple = Array.isArray(blocks) && blocks.length > 1;
     const id = `system:${index}`;
     if (multiple) nodes.push({ ...entry, id, group: 'source', title: ui('完整指令消息', 'Full instruction message') });
-    const parts = (multiple ? blocks : [entry.value]).map((value, child) => {
-      const layer = instructionLayer(readableContextText(value), removed);
+    const parts = (multiple ? blocks : [entry.value]).flatMap((value, child) => {
+      const layers = instructionLayers(readableContextText(value), removed);
       const fallback = multiple ? ui(`内容块 ${child + 1}`, `Content block ${child + 1}`)
         : entry.role === 'instructions' ? ui('基础指令', 'Base instructions') : ui(`${entry.role} 指令`, `${entry.role} instructions`);
-      return { ...entry, value, id: multiple ? `${id}:${child}` : id,
-        source: multiple ? `${entry.source}.content[${child}]` : entry.source,
-        group: 'system', title: contentTitle(value, fallback), ...layer };
+      const partId = multiple ? `${id}:${child}` : id;
+      const source = multiple ? `${entry.source}.content[${child}]` : entry.source;
+      if (!layers.length) return { ...entry, value, id: partId, source, group: 'system', title: contentTitle(value, fallback) };
+      return layers.map((layer, section) => ({
+        ...entry, value, source, ...layer,
+        ...(layers.length > 1 ? { id: `${partId}:section:${section}`, rawValue: value } : { id: partId })
+      }));
     });
     nodes.push(...parts);
     if (entry.role !== 'instructions') byInput.set(entry.value, parts);
@@ -295,7 +299,7 @@ function inputSummary(node, role) {
   return `<span class="cx-sequence-title">${escape(showTitle ? title : preview)}${showTitle && preview ? `<small>${escape(preview)}</small>` : ''}</span>`;
 }
 
-function renderInputRow(node, context) {
+function renderInputRow(node, context, requestNumbers) {
   const kind = inputKind(node);
   const role = node.value?.type === 'additional_tools' ? ui('工具定义', 'Definitions') : kind === 'tools' && !node.value?.role
     ? (/_output$/.test(node.role) ? ui('工具回传', 'Result') : ui('工具调用', 'Call'))
@@ -303,11 +307,14 @@ function renderInputRow(node, context) {
   const source = context.scope === 'linked'
     ? { sent: ui('本次发送', 'Sent this time'), history: ui('历史输入', 'Prior input'), response: ui('历史输出', 'Prior output') }[node.origin]
     : context.previous ? node.unchanged ? ui('未变', 'Unchanged') : ui('变化区段', 'Changed section') : '';
+  const wire = context.scope === 'linked' && (kind === 'registry' || /_call_output$/.test(node.role))
+    ? requestNumbers.get(node.requestId) : null;
+  const request = wire ? ui('请求 ', 'Request ') + String(wire).padStart(2, '0') + ' · ' : '';
   return `<li data-kind="${kind}"><button type="button" data-context-node="${node.id}">
     <span class="cx-order">${String(node.index + 1).padStart(2, '0')}</span>
     <span class="cx-role" title="${escape(node.role)}">${escape(role)}</span>
     ${inputSummary(node, role)}
-    <span class="cx-sequence-state">${escape(source)}</span>
+    <span class="cx-sequence-state">${request}${escape(source)}</span>
   </button></li>`;
 }
 
@@ -325,6 +332,7 @@ function renderReply(context, renderMarkdown) {
 
 function renderOverview(context, nodes, renderMarkdown) {
   const inputNodes = nodes.filter((node) => node.group === 'input');
+  const requestNumbers = new Map(context.sequence.entries.map(entry => [entry.requestId, entry.wireIndex]));
   const reply = renderReply(context, renderMarkdown);
   const linked = context.scope === 'linked';
   const parts = [
@@ -363,7 +371,7 @@ function renderOverview(context, nodes, renderMarkdown) {
         : `<span>${linked ? ui('历史输入 → 历史输出 → 当前增量', 'Prior input → prior output → current delta') : context.previous ? ui(`${context.commonPrefix} 项前缀未变`, `${context.commonPrefix} unchanged prefix items`) : ui('首个保留请求', 'First retained request')}</span>`}</div>
     ${renderInputMap(inputNodes)}
     ${context.body.instructions != null ? `<div class="cx-sequence-caption">${ui('instructions 为独立顶层字段，不属于下方 input 序列。', 'instructions is a separate top-level field, not part of the input sequence below.')}</div>` : ''}
-    <ol class="cx-sequence">${inputNodes.map(node => renderInputRow(node, context)).join('') || `<li class="cx-empty-inline">${ui('没有内联输入；可能是预热请求或使用了服务端引用。', 'No inline input; this may be a prewarm request or use a server-side reference.')}</li>`}
+    <ol class="cx-sequence">${inputNodes.map(node => renderInputRow(node, context, requestNumbers)).join('') || `<li class="cx-empty-inline">${ui('没有内联输入；可能是预热请求或使用了服务端引用。', 'No inline input; this may be a prewarm request or use a server-side reference.')}</li>`}
       ${linked && reply ? `<li data-origin="current-output">${reply}</li>` : ''}</ol>
     ${linked ? '' : reply}</section>
     <section class="cx-delta"><div class="cx-section-title"><h4>${ui('相邻请求变化', 'Changes between adjacent requests')}</h4><button type="button" data-context-group="changes">${ui('查看差异', 'View differences')}</button></div><p>${context.previous ? ui(`${context.changes.length} 个顶层字段变化；${context.commonPrefix} 个输入项前缀相同。变化区段不等于全部新增。`, `${context.changes.length} top-level fields changed; ${context.commonPrefix} input prefix items match. Changed sections are not necessarily all new.`) : ui('当前保留记录中没有上一请求，无法比较。', 'No previous request is retained for comparison.')}</p></section>`;
@@ -392,8 +400,26 @@ function renderRegistry(context, entries, total) {
     <h3>${ui('工具注册表', 'Tool Registry')}</h3></div>
     <button type="button" data-context-group="tools">${ui('查看工具定义', 'Tool definitions')}</button></div>
     <p class="cx-scope-note">${ui('按输入顺序展示延迟加载的工具命名空间声明，不代表工具已执行或当前可用。', 'Deferred namespace declarations in input order. They do not prove execution or current availability.')}</p>
-    <div class="cx-section-title"><h4>${ui('注册记录', 'Registry timeline')}</h4><span>${ui(`${count} 条记录 · ${changes} 次变更`, `${count} records · ${changes} changes`)}</span></div>
+    <div class="cx-section-title"><h4>${ui('声明记录', 'Declaration timeline')}</h4><span>${ui(`${count} 条记录 · ${changes} 次变更`, `${count} records · ${changes} changes`)}</span></div>
     ${rows ? `<ol class="cx-registry">${rows}</ol>` : `<p class="cx-scope-note">${empty}</p>`}`;
+}
+
+function registryNotice(context, node) {
+  const parts = node.group === 'registry' ? [node] : node.parts || [];
+  if (!parts.some(part => ['add', 'remove', 'restore'].includes(part.action))) return '';
+  const index = node.inputIndex ?? node.index;
+  const current = context.origins[index];
+  const previous = context.origins[index - 1];
+  // Adjacent rows in a linked snapshot can come from different wire requests.
+  const afterResult = current?.requestId && previous?.requestId === current.requestId &&
+    previous.origin !== 'response' && /_call_output$/.test(previous.value?.type);
+  const order = afterResult ? ui(
+    '同一请求中，工具回传在前，目录声明在后。',
+    'The tool result and catalog declaration were sent in that order in the same request. '
+  ) : '';
+  const meaning = ui('Codex 可在下一次模型请求前更新工具目录。这条声明不代表调用了列出的工具。',
+    'Codex can update the tool catalog before the next model request. This declaration is not a call to the listed tools.');
+  return `<p class="cx-notice cx-registry-notice">${order}${meaning}</p>`;
 }
 
 function renderNode(context, node, nodes, visible, renderMarkdown) {
@@ -424,7 +450,7 @@ function renderNode(context, node, nodes, visible, renderMarkdown) {
     if (node.targetGroup === 'registry') return renderRegistry(context, directoryEntries(visible, 'registry'), entries.length);
     return `<div class="cx-reader-title"><h3>${escape(node.title)}</h3><span>${entries.length} ${ui('项', 'items')}</span></div><div class="cx-directory-list">${entries.map((entry) => `<section>${nodeButton(entry, node.id)}<code>${escape(entry.source)}</code><p>${escape(directoryPreview(entry).slice(0, 180))}</p></section>`).join('') || `<p>${ui('此视图没有捕获到对应内容。可切换“关联上下文”检查历史；这不代表服务端没有这些内容。', 'No matching content was captured in this view. Switch to Linked context to inspect history; this does not imply the server lacks this content.')}</p>`}</div>`;
   }
-  const raw = `<details class="cx-raw"><summary>${ui('原始字段 / JSON', 'Raw fields / JSON')}</summary><pre>${escape(json(node.value))}</pre></details>`;
+  const raw = `<details class="cx-raw"><summary>${ui('原始字段 / JSON', 'Raw fields / JSON')}</summary><pre>${escape(json(node.rawValue ?? node.value))}</pre></details>`;
   const metadata = `<div class="cx-provenance"><code>${escape(node.source)}</code>${node.requestId ? `<button type="button" data-context-request="${escape(node.requestId)}">${ui('来源请求', 'Source request')} ${context.requests.findIndex((entry) => entry.id === node.requestId) + 1}</button>` : ''}${node.role ? `<span>role: ${escape(node.role)}</span>` : ''}<span>${number(size(node.value))} ${ui('序列化字符', 'serialized characters')}</span>${node.start != null ? `<span>${ui('字符区间', 'Character range')} [${node.start}, ${node.end})</span>` : ''}</div>`;
   let content;
   if (node.group === 'changes') {
@@ -454,6 +480,7 @@ function renderNode(context, node, nodes, visible, renderMarkdown) {
       if (['registry', 'permissions', 'agents'].includes(part.group)) links.push(nodeButton(part, node.id));
     }
     content = `${links.length ? `<div class="cx-layer-links">${links.join('')}</div>` : ''}
+      ${registryNotice(context, node)}
       ${node.group === 'skills' ? `<p class="cx-notice">${ui('从原文提取的技能声明或指令，不代表本轮已调用该技能。', 'Skill declarations or instructions extracted from the original text, not evidence that the skill ran this turn.')}</p>` : ''}
       ${node.root ? `<p>${ui('技能根目录', 'Skill root')} <code>${escape(node.root)}</code></p>` : ''}
       ${callId ? `<p class="cx-notice">call_id: ${escape(callId)} ${related.length ? '' : ui('· 当前输入中未找到配对项', '· No paired item found in the current input')}</p>${related.map((entry) => nodeButton(entry, node.id)).join('')}` : ''}

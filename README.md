@@ -26,14 +26,13 @@ Open [127.0.0.1:3789](http://127.0.0.1:3789). Already using Codex in a terminal?
 
 *One turn, two generation requests and one connection prewarm. All screenshots use synthetic data.*
 
-## What's new in 0.1.7
+## What's new in 0.1.8
 
-- **Read a turn in order.** Progress updates and final answers have distinct labels. Each Tool Registry change shows its source, even when several changes share a developer message. The current reply appears last. [Issue #17](https://github.com/joyang1/codex-viewer/issues/17)
-- **Follow the current request.** A late response from an earlier run no longer pulls the inspector away from the current request. You can still pin an earlier call.
-- **Recover streamed replies.** When a response ends with text fragments but no complete final message, Viewer can display the answer separately from earlier progress updates.
-- **Check the history behind an input.** Viewer uses a confirmed CLI thread to resolve missing thread IDs within a run. Repeated stream items with the same ID count once. Conflicting evidence stops history linking instead of silently changing the input.
+- **Keep Codex running between turns.** The web workspace now uses a persistent `codex app-server` by default. Follow-ups reuse the loaded thread and can reuse MCP connections. New chats have separate threads.
+- **Stop one turn, not the process.** Review command and file-change approvals in the browser. Reload during a reply to reconnect to the running task without sending it again.
+- **Trace the right request.** When turns share a WebSocket, matching late responses stay with their original request. Tool results and catalog changes show the source request number, so you can distinguish a new declaration from one carried forward in history.
 
-Upgrading? Stop the previous viewer, run `npx @tommyyang94/codex-viewer@0.1.7 --port 3789`, then reload the tab. Check for **v0.1.7** under **Codex Viewer** before sending a new message.
+Upgrading? Stop the previous Viewer, run `npx @tommyyang94/codex-viewer@0.1.8 --port 3789`, then reload the tab. Look for **v0.1.8** under **Codex Viewer**. If your CLI does not support `codex app-server`, append `--runner exec`.
 
 ## Quick start
 
@@ -67,6 +66,12 @@ Choose how you want to run Codex:
 
 Viewer overrides the inference address for the launched process only. It forwards to your configured `openai_base_url` or named provider's HTTP(S) `base_url`, preserving its path. It does not change `chatgpt_base_url`, edit your configuration or attach to an existing desktop session. Addresses with embedded credentials, query strings or fragments are left alone.
 
+**One process, separate conversations.** The first web task starts a local [Codex app-server](https://developers.openai.com/codex/app-server/) over stdio. Viewer sends only new input to the loaded thread via `turn/start`. After a restart or unload, it calls `thread/resume` with the saved thread ID. Codex decides what goes into each model request.
+
+![Two turns in one chat: separate exec processes vs a persistent app-server, both using the same capture proxy](https://raw.githubusercontent.com/joyang1/codex-viewer/main/docs/architecture-en.svg)
+
+To verify reuse, send two messages and check [Viewer status](http://127.0.0.1:3789/api/status) after each one. In the default mode, `app_server.pid` and `native_session.thread_id` should stay the same while `native_session.turn_id` changes. Before the first task, `app_server.running` is `false`.
+
 **Where is the reply?** In **Session context**, select **Jump to reply** to reach the last row. This unnumbered output is not part of the request or its input token count. The row identifies replies sourced from the CLI.
 
 If **Raw events** shows `session.request` but no `model.request`, check the running version under **Codex Viewer** and the proxy indicator. For a completed workspace turn, opening the trace or usage panel can read a matching local Codex session log on loopback. Its items and token estimates are labeled separately, never exported as captured requests. If no log matches, the trace shows the available CLI events. Send a new message after restoring capture to verify the actual wire input.
@@ -87,11 +92,11 @@ In the example above, the first generation request contains two developer messag
 
 Each numbered block opens one original input item, not a percentage of the token budget. The directory separates **System Prompt** (base and other instructions), **Skills**, **Permissions** (sandbox and approvals), and **Agent Harness** (roles and collaboration modes). Several sections can come from one developer message. The input sequence and JSON keep that message intact.
 
-**Tool Registry** shows the initial deferred tool catalog and later namespace changes in input order. Registering, removing and re-registering one namespace produces three distinct events. **Tools** lists schemas and `additional_tools`; **Tool calls / results** shows executions. A declaration alone does not establish current availability or execution.
+**Tool Registry** shows the initial deferred tool catalog and subsequent declarations in input order. A single developer message can add and remove namespaces. **Tools** lists schemas and `additional_tools`; **Tool calls / results** shows executions. A declaration alone does not prove a tool ran.
 
-An `assistant` row marked **Progress update** is not a final answer. If Codex sends a tool result followed by a registry update, both appear in that order before the current reply. The registry row shows the original input path, such as `input[1]`.
+**Why is a developer message after a tool result?** Codex can refresh its catalog before the next model request. If that request contains a result at `input[0]` and a declaration at `input[1]`, Viewer preserves that order. In later requests, **Prior input** points back to the original request. Switch to **Raw request** to see exactly what was sent this time.
 
-![Tool Registry showing a namespace being registered, removed and registered again](https://raw.githubusercontent.com/joyang1/codex-viewer/main/docs/screenshots/registry-en.png)
+![Tool Registry showing when a namespace declaration was added, removed and restored](https://raw.githubusercontent.com/joyang1/codex-viewer/main/docs/screenshots/registry-en.png)
 
 Select an earlier request to pin it, **Changes** to compare adjacent requests or **Latest context** to follow new calls again. A `generate: false` prewarm does not count as a generation attempt. A generation attempt is not necessarily a successful answer or a whole user turn.
 
@@ -123,16 +128,16 @@ Use **Context JSON** to expand individual fields or switch to formatted source. 
 
 ![Workspace with project picker, example prompts, attachments, model selection and context meter](https://raw.githubusercontent.com/joyang1/codex-viewer/main/docs/screenshots/workspace-en.png)
 
-- **Sessions.** The first message runs `codex exec --json`. Later turns use `codex exec resume` with the ID from `thread.started` and only the new input. Starting a chat clears its trace view, not previous captures. Reopening a saved chat restores its trace. Legacy chats without a native ID are read-only; export them or start a new chat without replaying their text.
+- **Sessions.** Stop interrupts the active turn, not the server. A failed turn is never automatically resubmitted. Review command and file-change approvals in the workspace. Starting a chat clears its trace view, not previous captures. Reopening a saved chat restores its trace. Legacy chats without a native ID are read-only; export them or start a new chat without replaying their text.
 - **Models.** The picker reads the local cache under `CODEX_HOME`. A listed model is not a guarantee of account access. Reload to discard a temporary override. Use `--codex-bin` to select the same CLI build as your desktop client.
-- **Attachments.** Images use native `--image`. Files, including PDFs, are saved locally and referenced by path in the current prompt. “Saved” does not mean “read”: check the actual tool result. A batch supports up to 20 files and 20 MB total. Reattach missing temporary files before retrying.
+- **Attachments.** Images use native `localImage` input (`--image` in exec mode). Files, including PDFs, are saved locally and referenced by path in the current prompt. “Saved” does not mean “read”: check the actual tool result. A batch supports up to 20 files and 20 MB total. Reattach missing temporary files before retrying.
 - **Controls.** Starter prompts fill an editable draft. Stop a running task before sending another. Restoring failed input does not resubmit it. Use the header to switch between English and Chinese or follow the system theme. Captured text is never translated.
 
 ### Context window
 
 Open the meter next to **Send**. The window belongs to the active Codex session, not the model's advertised API maximum. It excludes unsent drafts and is not cumulative usage.
 
-- **Reported by Codex** uses the native `last_token_usage` and `model_context_window` directly. This takes precedence over estimates.
+- **Reported by Codex** uses the latest `thread/tokenUsage/updated` window and last usage, or matching rollout metadata (`last_token_usage`, `model_context_window`). These take precedence over estimates.
 - **Local estimate** uses the latest response for usage, or `?` before the first response. For the limit, the viewer reads the top-level `model_context_window` in [config.toml](https://developers.openai.com/codex/config-reference/) and caps it at the model's known maximum. If unset, it uses the cached model window. It then applies the [usable percentage](https://github.com/openai/codex/blob/main/codex-rs/protocol/src/openai_models.rs) once, if available. The GPT-6.2-Sol example below shows 500k × 95% = 475k.
 
 <img src="https://raw.githubusercontent.com/joyang1/codex-viewer/main/docs/screenshots/usage-en.png" width="390" alt="Context window and estimated tokens for five input categories">
@@ -167,6 +172,7 @@ codex-viewer --cd /path/to/project --port 3789 --proxy-port 0
 | `--host`, `--port` | `127.0.0.1`, `3789` | Web interface address |
 | `--cd` | Current directory | Initial project |
 | `--codex-bin` | Executable `CODEX_APP_RUNTIME_CLI_PATH`, then `codex` on `PATH` | Codex executable |
+| `--runner` | `app-server` | Persistent workspace runner. Use `--runner exec` for a CLI that only supports one-shot `exec` / `exec resume`. |
 | `--proxy-port` | `0` | Pick a free local proxy port |
 | `--max-events` | `3000` | Soft event budget |
 | `--max-capture-mb` | `256` | Hard retained event limit in MiB (1–384) |

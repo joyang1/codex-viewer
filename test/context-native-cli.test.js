@@ -6,12 +6,57 @@ import os from 'node:os';
 import path from 'node:path';
 import { once } from 'node:events';
 import { spawn } from 'node:child_process';
-import { WebSocketServer } from 'ws';
+import { WebSocket, WebSocketServer } from 'ws';
 import { DirectBackendProxy } from '../src/live/direct-proxy.js';
-import { deriveModelTraceEvents } from '../src/live-server.js';
+import { deriveModelTraceEvents, startServer } from '../src/live-server.js';
 import { inspectRequestContext } from '../public/context-inspector.js';
 
 const cli = process.env.CONTEXT_NATIVE_CLI;
+
+async function resident(t, { home, workspace, origin, config = '' }) {
+  await fs.writeFile(path.join(home, 'config.toml'), 'model="gpt-5.4"\nfeatures.plugins=false\napproval_policy="never"\nsandbox_mode="read-only"\n' + config);
+  const bin = path.join(home, 'codex');
+  const quote = s => "'" + s.replaceAll("'", "'\\''") + "'";
+  await fs.writeFile(bin, `#!/bin/sh
+exec env -i HOME=${quote(home)} CODEX_HOME=${quote(home)} PATH="$PATH" CODEX_API_KEY=fixture-only OPENAI_API_KEY=fixture-only NO_PROXY=localhost,127.0.0.1 HTTPS_PROXY=http://127.0.0.1:1 ${quote(cli)} "$@"
+`, { mode: 0o700 });
+  const viewer = await startServer({ port: 0, options: {
+    workdir: workspace, codexHome: home, codexBin: bin, openAiOrigin: origin, chatgptOrigin: origin
+  } });
+  const url = 'http://127.0.0.1:' + viewer.server.address().port;
+  const socket = new WebSocket(url.replace('http:', 'ws:') + '/ws/terminal');
+  async function close() {
+    if (!viewer.server.listening) return;
+    socket.terminate();
+    viewer.closeSockets();
+    await viewer.stopProxy();
+    await new Promise(resolve => viewer.server.close(resolve));
+  }
+  t.after(close);
+  await once(socket, 'open');
+  let pid;
+  async function execute(task, thread_id, expected = 'completed') {
+    const result = new Promise(resolve => {
+      function listen(data) {
+        const message = JSON.parse(data);
+        if (message.type === 'status' && message.status.state !== 'running') {
+          socket.off('message', listen);
+          resolve(message.status);
+        }
+      }
+      socket.on('message', listen);
+    });
+    socket.send(JSON.stringify({ type: 'start', task, thread_id }));
+    const status = await result;
+    assert.equal(status.outcome, expected, status.error);
+    pid ??= status.pid;
+    assert.equal(status.pid, pid);
+    return (await fetch(url + '/api/snapshot')).json();
+  }
+  execute.close = close;
+  execute.stop = () => socket.send(JSON.stringify({ type: 'stop' }));
+  return execute;
+}
 
 test('native built-in provider uses the viewer override without a custom model provider', { skip: !cli, timeout: 30000 }, async t => {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), 'cv-builtin-'));
@@ -20,8 +65,14 @@ test('native built-in provider uses the viewer override without a custom model p
   let seq = 0;
   const upstream = http.createServer((_req, res) => { res.writeHead(404); res.end(); });
   const sockets = new WebSocketServer({ server: upstream });
+  let hold;
   sockets.on('connection', (socket, req) => socket.on('message', bytes => {
     const input = JSON.parse(bytes.toString());
+    if (input.type !== 'response.create') return;
+    if (hold && input.generate !== false) {
+      hold();
+      return;
+    }
     received.push({ url: req.url, input });
     const item = { type: 'message', id: 'msg_fixture', role: 'assistant', status: 'completed',
       content: [{ type: 'output_text', text: 'Fixture complete.', annotations: [] }] };
@@ -71,9 +122,53 @@ test('native built-in provider uses the viewer override without a custom model p
     assert.deepEqual(inspectRequestContext(events, request.id).body, received[index].input);
   }
   t.diagnostic('Built-in provider: verified JSON for ' + requests.length + ' WebSocket request(s).');
+  received.length = 0;
+  const execute = await resident(t, { home, workspace: home, origin });
+  const first = await execute('First WS turn');
+  const second = await execute('Second WS turn', first.native_session.thread_id);
+  const frames = second.events.filter(e => e.type === 'model.request');
+  assert.equal(frames.length, received.length);
+  assert.deepEqual(frames.map(e => e.payload.request_body), received.map(r => r.input));
+  assert.deepEqual(frames.filter(e => e.payload.request_body.generate !== false).map(e => e.runId), [1, 2]);
+  assert.equal(first.native_session.thread_id, second.native_session.thread_id);
+  assert.notEqual(first.native_session.turn_id, second.native_session.turn_id);
+  t.diagnostic('Resident built-in provider: two WS turns, one child, distinct turn IDs.');
+  await execute.close();
+  const restart = await resident(t, { home, workspace: home, origin });
+  const third = await restart('Third WS turn', second.native_session.thread_id);
+  assert.notEqual(third.status.pid, second.status.pid);
+  assert.equal(third.native_session.thread_id, second.native_session.thread_id);
+  assert.equal(third.events.find(e => e.type === 'thread.started').payload.method, 'thread/resume');
+  assert.match(JSON.stringify(received.at(-1).input), /Second WS turn/);
+  const waiting = new Promise(resolve => { hold = resolve; });
+  const interrupted = restart('Pause here', third.native_session.thread_id, 'stopped');
+  await waiting;
+  restart.stop();
+  await interrupted;
+  hold = null;
+  const afterStop = await restart('Continue after interrupt', third.native_session.thread_id);
+  assert.equal(afterStop.native_session.thread_id, third.native_session.thread_id);
+  assert.equal(afterStop.status.pid, third.status.pid);
+  t.diagnostic('Native turn/interrupt: next turn used the original PID and thread.');
+  await restart.close();
+  t.diagnostic('Resident restart: thread/resume restored the preceding input in a new process.');
 });
 
-for (const compact of [false, true]) test(`real native CLI, isolated local model: two turns with ${compact ? 'native auto-compaction' : 'tool results'} cross the proxy unchanged`, { skip: !cli, timeout: 120000 }, async t => {
+function mcpProbe() {
+  require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+    const { id, method, params } = JSON.parse(line);
+    if (id == null) return;
+    let result = {};
+    if (method === 'initialize') {
+      require('node:fs').appendFileSync(process.argv[1], 'init\n');
+      result = { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'probe', version: '1' } };
+    }
+    if (method === 'tools/list') result = { tools: [{ name: 'probe', description: 'Local probe', inputSchema: { type: 'object' } }] };
+    console.log(JSON.stringify({ jsonrpc: '2.0', id, result }));
+  });
+}
+
+for (const runner of ['app-server', 'exec']) for (const compact of [false, true]) test(`real native ${runner}, isolated local model: two turns with ${compact ? 'native auto-compaction' : 'tool results'} cross the proxy unchanged`, { skip: !cli, timeout: 120000 }, async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cv-real-cli-'));
   const home = path.join(root, 'home');
   const workspace = path.join(root, 'project');
@@ -120,9 +215,24 @@ for (const compact of [false, true]) test(`real native CLI, isolated local model
   });
   upstream.listen(0, '127.0.0.1'); await once(upstream, 'listening');
   const origin = `http://127.0.0.1:${upstream.address().port}`;
+  const mcpLog = path.join(root, 'mcp-init.log');
+  const executeResident = runner === 'app-server' && await resident(t, { home, workspace, origin, config: `
+model_provider="fixture"
+${compact ? 'model_auto_compact_token_limit=100000\ncompact_prompt="FIXTURE_COMPACTION_REQUEST"' : ''}
+[mcp_servers.cv_probe]
+command=${JSON.stringify(process.execPath)}
+args=${JSON.stringify(['-e', '(' + mcpProbe.toString() + ')()', mcpLog])}
+[model_providers.fixture]
+name="local simulation"
+base_url="${origin}/v1"
+wire_api="responses"
+requires_openai_auth=false
+request_max_retries=0
+stream_max_retries=0
+` });
   const proxy = new DirectBackendProxy({ port: 0, openAiOrigin: origin, chatgptOrigin: origin, getRunId: () => run,
     onEvent: event => { captured.push(event); captured.push(...deriveModelTraceEvents(event, { runId: event.runId, nextSeq: () => ++seq })); } });
-  await proxy.start();
+  if (!executeResident) await proxy.start();
   const children = new Set();
   t.after(async () => {
     for (const child of children) child.kill('SIGTERM');
@@ -130,6 +240,11 @@ for (const compact of [false, true]) test(`real native CLI, isolated local model
     await fs.rm(root, { recursive: true, force: true });
   });
   async function execute(thread) {
+    if (executeResident) {
+      const snapshot = await executeResident('Run the harmless native-context-probe-' + run + ' command.', thread);
+      captured.push(...snapshot.events.filter(e => e.runId === run));
+      return snapshot.events.filter(e => e.runId === run && e.stream === 'stdout').map(e => e.payload);
+    }
     const args = ['exec', ...(thread ? ['resume', thread] : []), '--json', '--skip-git-repo-check', '--ignore-user-config',
       '-c', 'model_provider="fixture"', '-c', `model_providers.fixture={name="local simulation",base_url="${proxy.baseUrl()}/v1",wire_api="responses",requires_openai_auth=false,request_max_retries=0,stream_max_retries=0}`,
       '-c', 'features.plugins=false',
@@ -156,6 +271,11 @@ for (const compact of [false, true]) test(`real native CLI, isolated local model
   assert.equal(generations.length, 4, 'Two generation calls per native user turn');
   const requests = captured.filter(e => e.type === 'model.request');
   assert.equal(requests.length, received.length);
+  if (executeResident) {
+    assert.deepEqual(requests.map(e => e.runId), received.map(call => call.run));
+    assert.equal(await fs.readFile(mcpLog, 'utf8'), 'init\n', 'MCP was initialized once, not once per turn');
+    t.diagnostic('Resident: verified a single MCP initialize across two turns.');
+  }
   for (const [index, event] of requests.entries()) {
     const context = inspectRequestContext(captured, event.id, { scope: 'linked' });
     assert.deepEqual(context.chain.issues, []);

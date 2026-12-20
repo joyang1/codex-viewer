@@ -63,6 +63,7 @@ export class DirectBackendProxy {
    * @param {function} [options.onError]
    * @param {function} [options.onUpstreamStatus]
    * @param {function} [options.getRunId]
+   * @param {function} [options.getAppRunId]
    */
   constructor({
     host = '127.0.0.1',
@@ -77,7 +78,8 @@ export class DirectBackendProxy {
     onEvent = () => {},
     onError = () => {},
     onUpstreamStatus = () => {},
-    getRunId = () => 0
+    getRunId = () => 0,
+    getAppRunId = getRunId
   } = {}) {
     this.host = String(host || '127.0.0.1');
     this.port = Number.parseInt(String(port ?? 39200), 10);
@@ -90,6 +92,7 @@ export class DirectBackendProxy {
     this.onEvent = onEvent;
     this.onError = onError;
     this.onUpstreamStatus = onUpstreamStatus;
+    this.getAppRunId = getAppRunId;
     this.getRunId = getRunId;
 
     this.server = null;
@@ -166,14 +169,14 @@ export class DirectBackendProxy {
   target(req) {
     if (req.url.startsWith('/_provider/')) {
       const incoming = new URL(req.url, this.baseUrl());
-      const route = /^\/_provider\/([\w-]+)\/(\d+)(\/.*)$/.exec(incoming.pathname);
+      const route = /^\/_provider\/([\w-]+)\/(\d+|app)(\/.*)$/.exec(incoming.pathname);
       const base = route && [...this.providerRoutes].find(([, key]) => key === route[1])?.[0];
       if (!base) throw new Error('Unknown provider route');
       const endpoint = route[3];
       const upstream = new URL(base + endpoint + incoming.search);
       if (upstream.origin === this.baseUrl()) throw new Error('Recursive provider route');
       return {
-        runId: Number(route[2]),
+        ...(route[2] === 'app' ? { appServer: true } : { runId: Number(route[2]) }),
         providerPath: endpoint,
         transportUrl: upstream.href,
         url: upstream.origin + '/[configured]' + endpoint,
@@ -296,7 +299,7 @@ export class DirectBackendProxy {
       res.writeHead(400).end();
       return;
     }
-    const { url, capture, runId = this.getRunId() } = target;
+    const { url, capture, runId = target.appServer ? this.getAppRunId() : this.getRunId() } = target;
     const upstream = new URL(target.transportUrl || url);
     const request_id = randomUUID();
     const method = req.method || 'GET';

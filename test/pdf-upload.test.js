@@ -57,10 +57,22 @@ test('4.3 MB PDF uploads through HTTP and reaches the native runner as readable 
   const bin = path.join(cwd, 'codex');
   await fs.writeFile(bin, `#!/usr/bin/env node
 const fs = require('node:fs');
-const prompt = process.argv.find(arg => arg.includes('Attached local inputs for this request:')) || '';
+const emit = e => console.log(JSON.stringify(e));
+require('node:readline').createInterface({input:process.stdin}).on('line', s => {
+const { method, id, params } = JSON.parse(s);
+const threadId = 'abcd1234-1234-1234-1234-123456789abc';
+if (method === 'initialize') return emit({id, result:{}});
+if (method === 'thread/start') return emit({id, result:{thread:{id:threadId}}});
+if (method !== 'turn/start') return;
+const prompt = params.input.find(x => x.type === 'text').text;
 const file = prompt.split('\\n').find(line => line.startsWith('- '))?.split('): ').slice(1).join('): ');
 const data = fs.readFileSync(file);
-console.log(JSON.stringify({type:'fixture.pdf',bytes:data.length,marker:data.includes(Buffer.from('PDF_UPLOAD_CHECK_42')),args:process.argv.slice(2)}));
+const turnId = 'turn-pdf';
+emit({id,result:{turn:{id:turnId}}});
+emit({method:'item/completed',params:{threadId,turnId,item:{type:'commandExecution',id:'read',command:'read',
+  aggregatedOutput:JSON.stringify({bytes:data.length,marker:data.includes(Buffer.from('PDF_UPLOAD_CHECK_42')),types:params.input.map(x=>x.type)})}}});
+emit({method:'turn/completed',params:{threadId,turn:{id:turnId,status:'completed'}}});
+});
 `, { mode: 0o700 });
   const app = await startServer({ port: 0, options: { proxy: false, codexBin: bin, workdir: cwd, attachmentDir: path.join(cwd, 'inputs') } });
   const url = `http://127.0.0.1:${app.server.address().port}`;
@@ -80,10 +92,10 @@ console.log(JSON.stringify({type:'fixture.pdf',bytes:data.length,marker:data.inc
   ws.send(JSON.stringify({ type: 'start', task: 'Read the attached PDF', attachments, cwd }));
   await done;
   const snapshot = await fetch(`${url}/api/snapshot`).then((res) => res.json());
-  const result = snapshot.events.find((event) => event.type === 'fixture.pdf')?.payload;
+  const result = JSON.parse(snapshot.events.find(event => event.type === 'item.completed').item.aggregated_output);
   assert.equal(result?.bytes, pdf.length);
   assert.equal(result.marker, true);
-  assert.ok(!result.args.includes('--image'));
+  assert.deepEqual(result.types, ['text']);
   await fs.unlink(attachments[0].path);
   const rejected = wait((msg) => msg.type === 'error');
   ws.send(JSON.stringify({ type: 'start', task: 'Do not send without the PDF', attachments, cwd }));

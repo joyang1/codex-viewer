@@ -67,7 +67,7 @@ test('unparseable WS frames cannot start a deadline or finish a request by match
   assert.equal(enrichWsFrame(prefix + 'invalid', false, prefix.length, 1024).body_json, null);
 });
 
-async function localRelay(t, options = {}) {
+async function localRelay(t, options = {}, route = '/v1/responses') {
   const upstream = new WebSocketServer({ host: '127.0.0.1', port: 0 });
   await once(upstream, 'listening');
   const origin = 'http://127.0.0.1:' + upstream.address().port;
@@ -83,11 +83,35 @@ async function localRelay(t, options = {}) {
   });
   await proxy.start();
   const connected = once(upstream, 'connection');
-  const client = new WebSocket(proxy.baseUrl().replace('http:', 'ws:') + '/v1/responses');
+  const client = new WebSocket(proxy.baseUrl().replace('http:', 'ws:') + route);
   await once(client, 'open');
   const [server] = await connected;
   return { client, server, events };
 }
+
+test('resident socket binds each response.create to its turn, including late frames', { timeout: 5000 }, async t => {
+  let current = 1;
+  const { client, server, events } = await localRelay(t, {
+    getRunId: () => 99, getAppRunId: () => current, responseTimeoutMs: 2500
+  }, '/_cv/app/responses');
+  async function send(socket, payload) {
+    const received = once(socket === client ? server : client, 'message');
+    socket.send(JSON.stringify(payload));
+    await received;
+  }
+  await send(client, create('A'));
+  await send(server, started('first'));
+  await send(server, completed('first', [message('a', 'done')]));
+  current = 2;
+  await send(client, create('B'));
+  await send(server, started('second'));
+  await send(server, delta('a', 'late'));
+  await send(server, completed('second'));
+  const frames = events.filter(e => e.type === 'network.ws.frame');
+  assert.deepEqual(frames.map(e => e.runId), [1, 1, 1, 2, 2, 1, 2]);
+  assert.equal(frames[5].request_id, frames[0].request_id);
+  assert.notEqual(frames[3].request_id, frames[0].request_id);
+});
 
 test('a silent second WS request times out without closing its active sibling', { timeout: 5000 }, async (t) => {
   let signalTimeout;

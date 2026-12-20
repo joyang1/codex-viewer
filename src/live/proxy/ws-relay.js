@@ -89,7 +89,7 @@ export function createExchangeTracker(connectionId) {
 
 export function relayWebSocket(proxy, client, req, target) {
   const connection_id = randomUUID();
-  const runId = target.runId ?? proxy.getRunId();
+  let runId = target.appServer ? proxy.getAppRunId() : target.runId ?? proxy.getRunId();
   const url = getWsBaseUrl(target.url);
   const transportUrl = target.transportUrl ? getWsBaseUrl(target.transportUrl) : url;
   const headers = sanitizeForwardHeaders(req.headers);
@@ -183,6 +183,11 @@ export function relayWebSocket(proxy, client, req, target) {
     const clipped = !binary && (frame.body_truncated || frame.body_json_truncated || frame.body_decode_error);
     const entry = clipped && !sent && exchanges.pending.length === 1
       ? exchanges.pending[0] : exchanges.track(frame.body_json, sent);
+    // A resident app-server may reuse this socket across user turns. Bind
+    // the exchange once; late responses retain the original entry's run ID.
+    if (target.appServer && sent && frame.body_json?.type === 'response.create') {
+      runId = entry.runId = proxy.getAppRunId(entry);
+    }
     // A clipped text frame may itself have ended an exchange. Once correlation
     // is lost, drop speculative deadlines, not the connection or its bytes.
     if (clipped || exchanges.pending.length > MAX_PENDING_WS_FRAMES) {
@@ -200,7 +205,7 @@ export function relayWebSocket(proxy, client, req, target) {
     );
     if (!sent && ['response.completed', 'response.done'].includes(frame.body_json?.type) &&
         !['failed', 'cancelled', 'incomplete'].includes(frame.body_json.response?.status)) {
-      proxy.reportOk(url, runId);
+      proxy.reportOk(url, entry.runId ?? runId);
     }
   }
 

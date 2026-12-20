@@ -21,7 +21,7 @@ export function resolveProxyTarget(
   } = {}
 ) {
   const url = new URL(String(rawUrl || '/'), 'http://localhost');
-  const tagged = url.pathname.match(/^\/_cv\/(\d+)(?=\/|$)/);
+  const tagged = url.pathname.match(/^\/_cv\/(\d+|app)(?=\/|$)/);
   const pathname = normalizeSlashes(url.pathname.slice(tagged?.[0].length || 0) || '/');
   let origin = String(chatgptOrigin || DEFAULT_CHATGPT_ORIGIN).replace(/\/$/, '');
   let mappedPath = pathname;
@@ -44,7 +44,7 @@ export function resolveProxyTarget(
   }
 
   return {
-    ...(tagged ? { runId: Number(tagged[1]) } : {}),
+    ...(tagged?.[1] === 'app' ? { appServer: true } : tagged ? { runId: Number(tagged[1]) } : {}),
     origin,
     path: `${mappedPath}${url.search || ''}`,
     url: `${origin}${mappedPath}${url.search || ''}`

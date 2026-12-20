@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="1072" viewBox="0 0 1440 1072" xml:lang="zh-CN" role="img" aria-labelledby="title desc">
+<title id="title">Codex Viewer 运行架构对照</title>
+<desc id="desc">旧版每轮启动进程，按会话 ID 恢复历史。新版两个 turn 复用常驻进程和同一线程。两者均通过本地代理观察模型请求。</desc>
+<rect x="0" y="0" width="1440" height="1072" rx="0" stroke="#ffffff" stroke-width="1" fill="#ffffff"/>
+<rect x="48" y="38" width="60" height="55" rx="13.75" stroke="#1e40af" stroke-width="2" fill="#1e40af"/>
+<polyline points="62,53 74,64 62,75" stroke="#ffffff" stroke-width="4" fill="transparent" stroke-linejoin="round" stroke-linecap="round"/>
+<polyline points="78,76 94,76" stroke="#ffffff" stroke-width="4" fill="transparent" stroke-linejoin="round" stroke-linecap="round"/>
+<text data-max="990" x="127" y="77.83" fill="#1e3a5f" text-anchor="start" font-size="39" font-family="Helvetica Neue, PingFang SC, Noto Sans CJK SC, Microsoft Yahei, sans-serif" font-weight="650">Codex Viewer  /  两种运行架构</text>
+<text data-max="439" x="1387" y="75.31" fill="#64748b" text-anchor="end" font-size="23" font-family="Helvetica Neue, PingFang SC, Noto Sans CJK SC, Microsoft Yahei, sans-serif" font-weight="500">同一会话   ·   两轮用户输入</text>
+<rect x="48" y="130" width="1344" height="76" rx="15" stroke="#1e3a5f" stroke-width="2" fill="#1e293b"/>
+<text data-max="375" x="257" y="175.22" fill="#ffffff" text-anchor="middle" font-size="26" font-family="Helvetica Neue, PingFang SC, Noto Sans CJK SC, Microsoft Yahei, sans-serif" font-weight="650">浏览器  ·  对话工作区</text>
+<polyline points="450,168 518,168" stroke="#ffffff" stroke-width="2" fill="transparent" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M -10 -5 L 0 0 L -10 5" transform="translate(518 168) rotate(0)" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<path d="M -10 -5 L 0 0 L -10 5" transform="translate(450 168) rotate(180)" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<text data-max="390" x="725" y="175.37" fill="#ffffff" text-anchor="middle" font-size="21" font-family="Menlo,Consolas,monospace" font-weight="500">WebSocket  /ws/terminal</text>
+<polyline points="938,168 1006,168" stroke="#ffffff" stroke-width="2" fill="transparent" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M -10 -5 L 0 0 L -10 5" transform="translate(1006 168) rotate(0)" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<path d="M -10 -5 L 0 0 L -10 5" transform="translate(938 168) rotate(180)" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<text data-max="357" x="1190" y="175.22" fill="#ffffff" text-anchor="middle" font-size="26" font-family="Helvetica Neue, PingFang SC, Noto Sans CJK SC, Microsoft Yahei, sans-serif" font-weight="650">Viewer  ·  任务调度</text>
+<polyline points="720,235 720,734" stroke="#64748b" stroke-width="1" fill="transparent" stroke-dasharray="6 6" stroke-linejoin="round" stroke-linecap="round"/>
+<text data-max="590" x="52" y="270.1" fill="#c2410c" text-anchor="start" font-size="30" font-family="Helvetica Neue, PingFang SC, Noto Sans CJK SC, Microsoft Yahei, sans-serif" font-weight="650">旧版   /   每轮启动一个进程</text>
+<text data-max="604" x="760" y="270.1" fill="#047857" text-anchor="start" font-size="30" font-family="Helvetica Neue, PingFang SC, Noto Sans CJK SC, Microsoft Yahei, sans-serif" font-weight="650">新版   /   多轮复用一个进程</text>
+<text data-max="640" x="52" y="312.34" fill="#64748b" text-anchor="start" font-size="22" font-family="Helvetica Neue, PingFang SC, Noto Sans CJK SC, Microsoft Yahei, sans-serif" font-weight="500">TerminalSession  ·  启动命令，读取 JSONL 事件</text>
+<text data-max="630" x="760" y="311.37" fill="#64748b" text-anchor="start" font-size="21" font-family="Helvetica Neue, PingFang SC, Noto Sans CJK SC, Microsoft Yahei, sans-serif" font-weight="500">AppServerSession  ·  通过标准输入输出收发 JSON-RPC</text>
+<rect x="50" y="350" width="288" height="174" rx="15" stroke="#c2410c" stroke-width="2" fill="#ffffff"/>
+<rect x="68" y="369" width="250" height="42" rx="10.5" stroke="#fed7aa" stroke-width="1" fill="#fed7aa"/>
+<text data-max="242" x="193" y="396.34" fill="#c2410c" text-anchor="middle" font-size="22" font-family="Helvetica Neue, PingFang SC, Noto Sans CJK SC, Microsoft Yahei, sans-serif" font-weight="650">进程 A   /   第 1 轮</text>
+<text data-max="274" x="194" y="451.31" fill="#1e3a5f" text-anchor="middle" font-size="23" font-family="Menlo,Consolas,monospace" font-weight="650">codex exec</text>
+<text data-max="269" x="194" y="492.4" fill="#374151" text-anchor="middle" font-size="20" font-family="Helvetica Neue, PingFang SC, Noto Sans CJK SC, Microsoft Yahei, sans-serif" font-weight="500">创建线程 T，执行后退出</text>
+<rect x="389" y="350" width="291" height="174" rx="15" stroke="#c2410c" stroke-width="2" fill="#ffffff"/>
+<rect x="406" y="369" width="255" height="42" rx="10.5" stroke="#fed7aa" stroke-width="1" fill="#fed7aa"/>
+<text data-max="252" x="534" y="396.34" fill="#c2410c" text-anchor="middle" font-size="22" font-family="Helvetica Neue, PingFang SC, Noto Sans CJK SC, Microsoft Yahei, sans-serif" font-weight="650">进程 B   /   第 2 轮</text>
+<text data-max="284" x="534" y="450.34" fill="#1e3a5f" text-anchor="middle" font-size="22" font-family="Menlo,Consolas,monospace" font-weight="650">codex exec resume</text>
+<text data-max="270" x="534" y="492.4" fill="#374151" text-anchor="middle" font-size="20" font-family="Helvetica Neue, PingFang SC, Noto Sans CJK SC, Microsoft Yahei, sans-serif" font-weight="500">恢复线程 T，执行后退出</text>
+<polyline points="194,527 194,591 238,591" stroke="#c2410c" stroke-width="2" fill="transparent" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M -10 -5 L 0 0 L -10 5" transform="translate(238 591) rotate(0)" stroke="#c2410c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<polyline points="482,591 534,591 534,528" stroke="#c2410c" stroke-width="2" fill="transparent" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M -10 -5 L 0 0 L -10 5" transform="translate(534 528) rotate(-90)" stroke="#c2410c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<text data-max="82" x="186" y="562.4" fill="#c2410c" text-anchor="end" font-size="20" font-family="Helvetica Neue, PingFang SC, Noto Sans CJK SC, Microsoft Yahei, sans-serif" font-weight="500">保存</text>
+<text data-max="94" x="548" y="562.4" fill="#c2410c" text-anchor="start" font-size="20" font-family="Helvetica Neue, PingFang SC, Noto Sans CJK SC, Microsoft Yahei, sans-serif" font-weight="500">按 ID 恢复</text>
+<rect x="242" y="551" width="236" height="79" rx="15" stroke="#64748b" stroke-width="2" fill="#ffffff" stroke-dasharray="6 6"/>
+<text data-max="222" x="360" y="580.37" fill="#1e3a5f" text-anchor="middle" font-size="21" font-family="Helvetica Neue, PingFang SC, Noto Sans CJK SC, Microsoft Yahei, sans-serif" font-weight="500">本地会话记录</text>
+<text data-max="218" x="360" y="611.46" fill="#64748b" text-anchor="middle" font-size="18" font-family="Helvetica Neue, PingFang SC, Noto Sans CJK SC, Microsoft Yahei, sans-serif" font-weight="500">线程 T</text>
+<polyline points="52,659 677,659" stroke="#fed7aa" stroke-width="2" fill="transparent" stroke-linejoin="round" stroke-linecap="round"/>
+<text data-max="625" x="52" y="699.34" fill="#374151" text-anchor="start" font-size="22" font-family="Helvetica Neue, PingFang SC, Noto Sans CJK SC, Microsoft Yahei, sans-serif" font-weight="500">进程重建，MCP 可能重新初始化。</text>
+<text data-max="625" x="52" y="731.4" fill="#64748b" text-anchor="start" font-size="20" font-family="Helvetica Neue, PingFang SC, Noto Sans CJK SC, Microsoft Yahei, sans-serif" font-weight="500">停止：终止当前 CLI 进程。</text>
+<rect x="760" y="350" width="630" height="280" rx="15" stroke="#047857" stroke-width="2" fill="#ffffff"/>
+<rect x="778" y="367" width="594" height="48" rx="12" stroke="#a7f3d0" stroke-width="1" fill="#a7f3d0"/>
+<text data-max="578" x="1075" y="398.28" fill="#047857" text-anchor="middle" font-size="24" font-family="Helvetica Neue, PingFang SC, Noto Sans CJK SC, Microsoft Yahei, sans-serif" font-weight="650">codex app-server   /   同一个 PID</text>
+<text data-max="580" x="1075" y="452.37" fill="#374151" text-anchor="middle" font-size="21" font-family="Helvetica Neue, PingFang SC, Noto Sans CJK SC, Microsoft Yahei, sans-serif" font-weight="500">线程 T   ·   已加载的上下文和 MCP 连接可复用</text>
+<polyline points="845,511 1304,511" stroke="#047857" stroke-width="3" fill="transparent" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M -10 -5 L 0 0 L -10 5" transform="translate(1304 511) rotate(0)" stroke="#047857" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<circle cx="856" cy="511" r="8" stroke="#047857" stroke-width="2" fill="#ffffff"/>
+<text data-max="171" x="856" y="493.4" fill="#047857" text-anchor="middle" font-size="20" font-family="Helvetica Neue, PingFang SC, Noto Sans CJK SC, Microsoft Yahei, sans-serif" font-weight="500">新建会话</text>
+<text data-max="178" x="856" y="547.4" fill="#1e3a5f" text-anchor="middle" font-size="20" font-family="Menlo,Consolas,monospace" font-weight="500">thread/start</text>
+<circle cx="1071" cy="511" r="8" stroke="#047857" stroke-width="2" fill="#ffffff"/>
+<text data-max="171" x="1071" y="493.4" fill="#047857" text-anchor="middle" font-size="20" font-family="Helvetica Neue, PingFang SC, Noto Sans CJK SC, Microsoft Yahei, sans-serif" font-weight="500">第 1 轮</text>
+<text data-max="178" x="1071" y="547.4" fill="#1e3a5f" text-anchor="middle" font-size="20" font-family="Menlo,Consolas,monospace" font-weight="500">turn/start</text>
+<circle cx="1280" cy="511" r="8" stroke="#047857" stroke-width="2" fill="#ffffff"/>
+<text data-max="171" x="1280" y="493.4" fill="#047857" text-anchor="middle" font-size="20" font-family="Helvetica Neue, PingFang SC, Noto Sans CJK SC, Microsoft Yahei, sans-serif" font-weight="500">第 2 轮</text>
+<text data-max="178" x="1280" y="547.4" fill="#1e3a5f" text-anchor="middle" font-size="20" font-family="Menlo,Consolas,monospace" font-weight="500">turn/start</text>
+<text data-max="598" x="1075" y="600.4" fill="#64748b" text-anchor="middle" font-size="20" font-family="Helvetica Neue, PingFang SC, Noto Sans CJK SC, Microsoft Yahei, sans-serif" font-weight="500">进程重启或线程卸载后，再用 thread/resume 恢复。</text>
+<polyline points="761,659 1390,659" stroke="#a7f3d0" stroke-width="2" fill="transparent" stroke-linejoin="round" stroke-linecap="round"/>
+<text data-max="627" x="760" y="699.34" fill="#374151" text-anchor="start" font-size="22" font-family="Helvetica Neue, PingFang SC, Noto Sans CJK SC, Microsoft Yahei, sans-serif" font-weight="500">新建会话只创建新线程，不必重启进程。</text>
+<text data-max="627" x="760" y="731.4" fill="#64748b" text-anchor="start" font-size="20" font-family="Helvetica Neue, PingFang SC, Noto Sans CJK SC, Microsoft Yahei, sans-serif" font-weight="500">停止：turn/interrupt，只中断当前轮。</text>
+<polyline points="50,775 1390,775" stroke="#1e3a5f" stroke-width="2" fill="transparent" stroke-linejoin="round" stroke-linecap="round"/>
+<text data-max="720" x="52" y="827.16" fill="#1e40af" text-anchor="start" font-size="28" font-family="Helvetica Neue, PingFang SC, Noto Sans CJK SC, Microsoft Yahei, sans-serif" font-weight="650">两种模式共用的模型请求链路</text>
+<text data-max="592" x="1388" y="826.4" fill="#64748b" text-anchor="end" font-size="20" font-family="Helvetica Neue, PingFang SC, Noto Sans CJK SC, Microsoft Yahei, sans-serif" font-weight="500">工具执行和上下文组装都由 Codex 负责</text>
+<rect x="50" y="867" width="252" height="90" rx="15" stroke="#1e3a5f" stroke-width="2" fill="#ffffff"/>
+<text data-max="242" x="176" y="901.28" fill="#1e3a5f" text-anchor="middle" font-size="24" font-family="Helvetica Neue, PingFang SC, Noto Sans CJK SC, Microsoft Yahei, sans-serif" font-weight="650">Codex 运行时</text>
+<text data-max="242" x="176" y="934.46" fill="#64748b" text-anchor="middle" font-size="18" font-family="Helvetica Neue, PingFang SC, Noto Sans CJK SC, Microsoft Yahei, sans-serif" font-weight="500">生成模型请求</text>
+<polyline points="312,912 554,912" stroke="#1e3a5f" stroke-width="2" fill="transparent" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M -10 -5 L 0 0 L -10 5" transform="translate(554 912) rotate(0)" stroke="#1e3a5f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<path d="M -10 -5 L 0 0 L -10 5" transform="translate(312 912) rotate(180)" stroke="#1e3a5f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<text data-max="239" x="432" y="895.4" fill="#1e3a5f" text-anchor="middle" font-size="20" font-family="Helvetica Neue, PingFang SC, Noto Sans CJK SC, Microsoft Yahei, sans-serif" font-weight="500">HTTP / WebSocket</text>
+<rect x="566" y="867" width="306" height="90" rx="15" stroke="#1e40af" stroke-width="2" fill="#dbeafe"/>
+<text data-max="290" x="719" y="901.28" fill="#1e40af" text-anchor="middle" font-size="24" font-family="Helvetica Neue, PingFang SC, Noto Sans CJK SC, Microsoft Yahei, sans-serif" font-weight="650">Viewer 本地代理</text>
+<text data-max="274" x="719" y="934.46" fill="#1e3a5f" text-anchor="middle" font-size="18" font-family="Helvetica Neue, PingFang SC, Noto Sans CJK SC, Microsoft Yahei, sans-serif" font-weight="500">原样转发并记录</text>
+<polyline points="882,912 1127,912" stroke="#1e40af" stroke-width="2" fill="transparent" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M -10 -5 L 0 0 L -10 5" transform="translate(1127 912) rotate(0)" stroke="#1e40af" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<path d="M -10 -5 L 0 0 L -10 5" transform="translate(882 912) rotate(180)" stroke="#1e40af" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<text data-max="235" x="1004" y="895.4" fill="#1e40af" text-anchor="middle" font-size="20" font-family="Helvetica Neue, PingFang SC, Noto Sans CJK SC, Microsoft Yahei, sans-serif" font-weight="500">请求 / 响应</text>
+<rect x="1139" y="867" width="251" height="90" rx="15" stroke="#6d28d9" stroke-width="2" fill="#ddd6fe"/>
+<text data-max="237" x="1264" y="901.28" fill="#6d28d9" text-anchor="middle" font-size="24" font-family="Helvetica Neue, PingFang SC, Noto Sans CJK SC, Microsoft Yahei, sans-serif" font-weight="650">模型服务</text>
+<text data-max="234" x="1264" y="934.46" fill="#374151" text-anchor="middle" font-size="18" font-family="Helvetica Neue, PingFang SC, Noto Sans CJK SC, Microsoft Yahei, sans-serif" font-weight="500">生成回答或工具调用</text>
+<polyline points="719,959 719,989" stroke="#1e40af" stroke-width="2" fill="transparent" stroke-dasharray="6 6" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M -10 -5 L 0 0 L -10 5" transform="translate(719 989) rotate(90)" stroke="#1e40af" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<text data-max="1220" x="720" y="1020.31" fill="#1e3a5f" text-anchor="middle" font-size="23" font-family="Helvetica Neue, PingFang SC, Noto Sans CJK SC, Microsoft Yahei, sans-serif" font-weight="650">请求追踪   /   原始请求、工具回传、developer 目录声明与模型回复</text>
+</svg>

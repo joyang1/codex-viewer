@@ -1580,7 +1580,7 @@ function renderConversationThread() {
       return;
     }
 
-    const pendingText = pendingTurn.run_id ? capturedAssistantText(evidence, pendingTurn.run_id) : '';
+    const pendingText = pendingTurn.appText || (pendingTurn.run_id ? capturedAssistantText(evidence, pendingTurn.run_id) : '');
     blocks.push(`
       <article class="conversation-turn pending">
         <div class="conversation-turn-head">
@@ -1616,7 +1616,7 @@ function updatePendingReply() {
     const pending = state.conversation.pendingTurn;
     const target = els.conversationThread.querySelector('.role-pending .conversation-bubble-text');
     if (!target || !pending?.run_id) return;
-    const text = capturedAssistantText(conversationEvents(), pending.run_id);
+    const text = pending.appText || capturedAssistantText(conversationEvents(), pending.run_id);
     if (!text) return;
     const follow = els.conversationThread.scrollTop + els.conversationThread.clientHeight >= els.conversationThread.scrollHeight - 60;
     target.classList.remove('conversation-bubble-placeholder');
@@ -1722,7 +1722,7 @@ function finalizePendingConversationTurn(status = {}, options = {}) {
   if (!pending.run_id && !force && !terminal) return false;
 
   const artifacts = pending.run_id ? extractLatestTurnArtifacts(pending.run_id) : { assistant: '', tools: [] };
-  const partial = pending.interrupted && pending.run_id ? capturedAssistantText(conversationEvents(), pending.run_id) : '';
+  const partial = pending.interrupted && pending.run_id ? pending.appText || capturedAssistantText(conversationEvents(), pending.run_id) : '';
   const assistant = partial || artifacts.assistant;
   const failure = conversationFailure(conversationEvents(), pending.run_id, status);
   if (pending.kind === 'compact') {
@@ -2098,9 +2098,9 @@ function renderAttachments() {
       const location = document.createElement('details');
       location.className = 'attachment-location';
       const summary = document.createElement('summary');
-      summary.textContent = '本地路径与读取方式';
+      summary.textContent = t('attachment.location');
       const detail = document.createElement('p');
-      detail.textContent = `${attachment.path}\n${attachment.kind === 'image' ? '通过原生 --image 参数发送。' : '路径随本次用户输入交给 Codex，不会自动转成 PDF 正文。是否读取成功请查看工具执行结果；扫描件、加密文件或缺少 PDF 解析工具可能需要额外处理。'}`;
+      detail.textContent = `${attachment.path}\n${t(attachment.kind === 'image' ? 'attachment.imageDelivery' : 'attachment.fileDelivery')}`;
       location.append(summary, detail);
       body.appendChild(location);
     }
@@ -2399,7 +2399,10 @@ function scheduleWorkspaceCheck() {
 }
 
 function setSocketState(online) {
-  if (!online) renderProxyIndicator('offline');
+  if (!online) {
+    renderProxyIndicator('offline');
+    showApproval(null);
+  }
   els.socketBadge.textContent = `socket: ${online ? 'online' : 'offline'}`;
   els.socketBadge.className = online ? 'pill online' : 'pill offline';
   if (!online) state.stopPending = false;
@@ -5777,6 +5780,33 @@ function renderViewerVersion(version) {
   label.hidden = !version;
 }
 
+const approvalDialog = document.querySelector('#turnApproval');
+let activeApproval;
+function showApproval(prompt) {
+  activeApproval = prompt;
+  if (!prompt) {
+    approvalDialog.close();
+    return;
+  }
+  const title = approvalDialog.querySelector('h2');
+  title.dataset.i18n = prompt.method.includes('fileChange') ? 'approval.file' : 'approval.command';
+  title.textContent = t(title.dataset.i18n);
+  approvalDialog.querySelector('p').textContent = [prompt.cwd, prompt.reason].filter(Boolean).join('\n');
+  approvalDialog.querySelector('pre').textContent = prompt.details;
+  if (!approvalDialog.open) approvalDialog.showModal();
+}
+function decideApproval(decision) {
+  if (!activeApproval) return;
+  const { token, runId } = activeApproval;
+  send({ type: 'app.approval', token, runId, decision });
+  showApproval(null);
+}
+approvalDialog.addEventListener('cancel', () => decideApproval('decline'));
+approvalDialog.querySelector('form').addEventListener('submit', event => {
+  event.preventDefault();
+  decideApproval(event.submitter?.value || 'decline');
+});
+
 function handleMessage(raw) {
   let message = null;
   try {
@@ -5785,6 +5815,17 @@ function handleMessage(raw) {
     return;
   }
 
+  if (message.type === 'app.approval') { showApproval(message.approval); return; }
+  if (message.type === 'app.delta') {
+    const pending = state.conversation.pendingTurn;
+    if (pending && pending.run_id === message.runId) {
+      if (pending.appItem !== message.itemId) pending.appText = '';
+      pending.appItem = message.itemId;
+      pending.appText = (pending.appText || '') + message.delta;
+      updatePendingReply();
+    }
+    return;
+  }
   if (message.type==='codex.event') { liveBatch.enqueue(message); return; }
   if (message.type==='snapshot.chunk') { snapshotChunks.push(...message.events); return; }
   if (message.type==='snapshot') {
@@ -5801,6 +5842,7 @@ function handleMessage(raw) {
   if (message.type === 'snapshot') {
     if (reconnectAttempts) composerFeedback.clear();
     renderViewerVersion(message.version);
+    showApproval(message.approval);
     state.snapshotReady=true;
     // The snapshot can beat /api/status. Load its workspace before matching
     // the saved submission, not after we already checked an empty conversation.
@@ -5814,6 +5856,10 @@ function handleMessage(raw) {
       setNote(t('run.unconfirmed'), true);
     } else if (recovered) {
       pending.run_id=recovered.runId;
+      if (message.partialReply && message.partialReply.runId === pending.run_id) {
+        pending.appItem = message.partialReply.itemId;
+        pending.appText = message.partialReply.text;
+      }
       if (!pending.accepted && recovered.runId != null && recovered.status.state !== 'failed') acceptSubmittedDraft();
     }
     reconnectAttempts=0;
@@ -6030,11 +6076,7 @@ function startCommand() {
       started_at: new Date().toISOString()
     };
     renderConversationStatus();
-    setNote(
-      attachments.length
-        ? `Detected natural-language input in command box, running as codex exec --json with ${attachments.length} attachment(s)`
-        : 'Detected natural-language input in command box, running as codex exec --json'
-    );
+    setNote(t('session.running'));
     return;
   }
 
@@ -6098,12 +6140,7 @@ function runTask() {
     started_at: new Date().toISOString()
   };
   renderConversationStatus();
-  const attachmentCount = attachments.length || 0;
-  setNote(
-    attachmentCount > 0
-      ? `Task submitted with ${attachmentCount} attachment(s): codex exec --json`
-      : 'Task submitted: codex exec --json'
-  );
+  setNote(t('session.running'));
 }
 
 function setupTerminal() {
