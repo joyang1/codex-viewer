@@ -91,6 +91,7 @@ export function relayWebSocket(proxy, client, req, target) {
   const connection_id = randomUUID();
   const runId = target.runId ?? proxy.getRunId();
   const url = getWsBaseUrl(target.url);
+  const transportUrl = target.transportUrl ? getWsBaseUrl(target.transportUrl) : url;
   const headers = sanitizeForwardHeaders(req.headers);
   for (const key of Object.keys(headers)) if (key.startsWith('sec-websocket-')) delete headers[key];
   const queue = [];
@@ -106,7 +107,7 @@ export function relayWebSocket(proxy, client, req, target) {
   const emit = (data, entry) => {
     if (!target.capture) return;
     const { activity, ...ids } = entry || { request_id: connection_id };
-    proxy.emitNetworkEvent({ connection_id, runId, url, ...ids, ...data });
+    proxy.emitNetworkEvent({ connection_id, runId, url, provider_path: target.providerPath, ...ids, ...data });
   };
   function emitError(detail, direction, entry) {
     emit({
@@ -227,9 +228,9 @@ export function relayWebSocket(proxy, client, req, target) {
     // ws.terminate() cannot reach an Agent's pending CONNECT before socket assignment.
     tunnel = new AbortController();
     try {
-      socket = new WebSocket(url, client.protocol || [], {
+      socket = new WebSocket(transportUrl, client.protocol || [], {
         headers,
-        agent: getProxyAgent(url, tunnel.signal),
+        agent: getProxyAgent(transportUrl, tunnel.signal),
         handshakeTimeout: proxy.upstreamTimeoutMs,
         ...(url.startsWith('wss:') ? upstreamTls() : {})
       });

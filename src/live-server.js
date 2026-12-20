@@ -14,11 +14,13 @@ import { accumulateCodexStats, createCodexEventParser, defaultCodexStats } from 
 import { createDelivery, streamSnapshot } from './live/event-delivery.js';
 import { deriveModelTraceEvents } from './live/model-trace.js';
 export { deriveModelTraceEvents };
-import { DirectBackendProxy, injectCodexBaseUrl } from './live/direct-proxy.js';
+import { DirectBackendProxy } from './live/direct-proxy.js';
+import { routeCodexCommand } from './live/inference-route.js';
 import { DEFAULT_MAX_BODY_BYTES, DEFAULT_MAX_WS_BYTES, DEFAULT_MAX_JSON_BYTES } from './live/proxy/constants.js';
 import { readLocalModels } from './live/local-models.js';
 import { resolveCodexBinary } from './live/codex-binary.js';
 import { createNativeContextReader } from './live/native-context.js';
+import { createNativeTraceReader } from './live/native-trace.js';
 import { createCaptureBuffer } from './live/capture-buffer.js';
 import { countEvidenceDrops } from '../public/capture-retention.js';
 import { openCaptureStore } from './live/capture-store.js';
@@ -28,6 +30,7 @@ const __dirname = path.dirname(__filename);
 const projectRoot = path.resolve(__dirname, '..');
 const publicDir = path.resolve(projectRoot, 'public');
 const require = createRequire(import.meta.url);
+const { version } = require('../package.json');
 const defaultCodexHome = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
 const defaultCodexConfigPath = path.join(defaultCodexHome, 'config.toml');
 
@@ -466,7 +469,8 @@ export async function startServer({ host = '127.0.0.1', port = 3789, options = {
   const app = express();
   const maxEvents = Number.parseInt(String(options.maxEvents || 3000), 10);
   const attachmentRoot = path.resolve(String(options.attachmentDir || path.join(os.tmpdir(), 'codex-viewer-inputs')));
-  let systemDefaults = await readCodexConfigDefaults(String(options.configPath || defaultCodexConfigPath));
+  const configPath = String(options.configPath || path.join(options.codexHome || defaultCodexHome, 'config.toml'));
+  let systemDefaults = await readCodexConfigDefaults(configPath);
 
   let events = [];
   let stats = defaultCodexStats();
@@ -480,6 +484,7 @@ export async function startServer({ host = '127.0.0.1', port = 3789, options = {
   let truncatedPayloads = 0;
   let decodeErrors = 0;
   const readNativeContext = createNativeContextReader(path.join(options.codexHome || defaultCodexHome, 'sessions'));
+  const readNativeTrace = createNativeTraceReader(path.join(options.codexHome || defaultCodexHome, 'sessions'));
   const nativeSnapshots = new Map();
   const byteLimit = Number(options.maxCaptureBytes) || 256*1024*1024;
   const captureStore = await openCaptureStore(options.captureFile, { journalLimit: Math.min(byteLimit,32*1024*1024) });
@@ -672,7 +677,16 @@ export async function startServer({ host = '127.0.0.1', port = 3789, options = {
   });
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true });
+    res.json({ ok: true, version });
+  });
+
+  app.get('/api/native-trace', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress) ||
+        req.get('X-Codex-Viewer') !== 'native-trace') return res.sendStatus(403);
+    const trace = await readNativeTrace(events, Number(req.query.run_id), req.query.submission_id);
+    if (!trace) return res.status(404).json({ available: false });
+    res.json(trace);
   });
 
   app.get('/api/native-context', async (req, res) => {
@@ -693,15 +707,17 @@ export async function startServer({ host = '127.0.0.1', port = 3789, options = {
   });
 
   app.get('/api/proxy/connection', (_req, res) => {
+    const route = routeCodexCommand(shellArg(codexBin), { proxy, enabled: proxyStatus.enabled, configPath, codexBin, runId: 0 });
     res.json({
       base_url: proxyStatus.base_url || null,
-      command: proxyStatus.enabled && !systemDefaults.custom_inference ? injectCodexBaseUrl(shellArg(codexBin),proxyStatus.base_url+'/_cv/0',{inferenceOnly:true, codexBin}) : null,
+      command: route.injected ? route.command : null,
+      capture_issue: route.issue,
       capture: captureStatus()
     });
   });
 
   app.get('/api/models', async (_req, res) => {
-    systemDefaults = await readCodexConfigDefaults(String(options.configPath || defaultCodexConfigPath));
+    systemDefaults = await readCodexConfigDefaults(configPath);
     const catalog = await readLocalModels(options.modelsCachePath || path.join(defaultCodexHome, 'models_cache.json'), systemDefaults);
     res.set('Cache-Control', 'no-store').json({ ...catalog, defaults: systemDefaults });
   });
@@ -796,6 +812,7 @@ export async function startServer({ host = '127.0.0.1', port = 3789, options = {
 
   app.get('/api/snapshot', (_req, res) => {
     streamSnapshot(res,{
+      version,
       native_session: nativeSession,
       capture: captureStatus(),
       runId: activeRunId,
@@ -807,7 +824,8 @@ export async function startServer({ host = '127.0.0.1', port = 3789, options = {
   });
 
   app.get('/api/status', (_req, res) => {
-    res.json({
+    res.set('Cache-Control', 'no-store').json({
+      version,
       native_session: nativeSession,
       capture: captureStatus(),
       runId: activeRunId,
@@ -846,6 +864,7 @@ export async function startServer({ host = '127.0.0.1', port = 3789, options = {
     ws.on('error',()=>sockets.delete(ws));
     snapshot(ws, {
       type: 'snapshot',
+      version,
       native_session: nativeSession,
       capture: captureStatus(),
       runId: activeRunId,
@@ -896,9 +915,8 @@ export async function startServer({ host = '127.0.0.1', port = 3789, options = {
           const isTaskRequest = Boolean(taskInput || (!explicitCommand && attachments.length) || (explicitCommand && isLikelyTaskText(explicitCommand)));
           const resolvedTask = isTaskRequest ? buildResolvedTaskPrompt(message) : null;
           const resolvedModel = resolveRequestedModel(message.model, systemDefaults.model);
-          // With no explicit override, let Codex resolve its own live configuration.
-          const inferenceUrl = proxyStatus.enabled ? proxyStatus.base_url+'/_cv/'+runId : null;
-          const command = systemDefaults.custom_inference ? rawCommand : injectCodexBaseUrl(rawCommand,inferenceUrl,{inferenceOnly:true, codexBin});
+          const route = routeCodexCommand(rawCommand, { proxy, enabled: proxyStatus.enabled, configPath, codexBin, runId });
+          const { command } = route;
           const closeStdin = shouldCloseStdin(message, command);
           const extraEnv = buildProxyEnv(proxyStatus);
           const requestedCwd = message.cwd ? String(message.cwd) : undefined;
@@ -930,7 +948,9 @@ export async function startServer({ host = '127.0.0.1', port = 3789, options = {
               model: resolvedModel || null,
               attachments,
               close_stdin: closeStdin,
-              injected_base_urls: command!==rawCommand ? {openai_base_url:inferenceUrl} : null
+              injected_base_urls: route.injected || null,
+              capture_route: route.route,
+              capture_issue: route.issue
             }
           });
 

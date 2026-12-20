@@ -292,7 +292,14 @@ function renderInputRow(node, context) {
   </button></li>`;
 }
 
-function renderOverview(context, nodes) {
+function renderReply(context, renderMarkdown) {
+  if (!context.reply) return '';
+  const label = context.replySource === 'model' ? ui('本次模型回复', 'Model reply') : ui('本轮最终回复 · CLI', 'Turn reply · CLI');
+  const text = renderMarkdown ? renderMarkdown(context.reply) : `<pre>${escape(context.reply)}</pre>`;
+  return `<details class="cx-reply" open><summary>assistant · ${label}<small>${ui('不计入本次输入', 'Not part of this input')}</small></summary><div class="conversation-bubble-text" tabindex="0">${text}</div></details>`;
+}
+
+function renderOverview(context, nodes, renderMarkdown) {
   const inputNodes = nodes.filter((node) => node.group === 'input');
   const parts = [
     { label: 'instructions', value: context.body.instructions, target: 'system' },
@@ -319,6 +326,7 @@ function renderOverview(context, nodes) {
     <button type="button" data-context-part="body">${ui('原始请求', 'Raw request')}</button></div>
     <div class="cx-overview-counts">${['system', 'skills', 'tools', 'input'].map(layer).join('')}
       ${extra.length ? `<div class="cx-policy-links">${extra.map(layer).join('')}</div>` : ''}</div>
+    ${renderReply(context, renderMarkdown)}
     <details class="cx-method"><summary>${ui('关联来源与传输结构', 'Linked sources and wire structure')} · ${context.chain.ancestry.length} ${ui('次请求', 'requests')}</summary>
       <div class="cx-lineage">${context.chain.ancestry.map((record) => `<button type="button" data-context-request="${escape(record.event.id)}">${ui('网络请求', 'Wire request')} ${context.requests.findIndex((entry) => entry.id === record.event.id) + 1}${record === context.chain.current ? ui(' · 当前', ' · Current') : ui(' + 输出', ' + Output')}</button>`).join('<span aria-hidden="true"> → </span>')}</div>
       <p class="cx-scope-note">${context.scope === 'linked' ? ui('按原生输入顺序还原截至这次调用的上下文，包含历史消息、工具调用和结果，不包含这次调用之后的内容。全量重发作为新基线；压缩前的原始请求仍可在“会话请求历史”追溯。', 'Context in native input order before this call, including prior messages, tool calls and results, never later input. Full resends establish a new baseline; pre-compaction requests remain in Session request history.') : ui(`仅展示实际发送的 ${context.sentInput.length} 个输入项；续接时不包含未重发的历史。`, `Only the ${context.sentInput.length} input items actually sent are shown; continuation history not resent is excluded.`)}</p>
@@ -359,8 +367,8 @@ function renderRegistry(context, entries, total) {
     ${rows ? `<ol class="cx-registry">${rows}</ol>` : `<p class="cx-scope-note">${empty}</p>`}`;
 }
 
-function renderNode(context, node, nodes, visible) {
-  if (!node || node.id === 'overview') return renderOverview(context, nodes);
+function renderNode(context, node, nodes, visible, renderMarkdown) {
+  if (!node || node.id === 'overview') return renderOverview(context, nodes, renderMarkdown);
   if (node.id === 'history') {
     const activeIds = new Set(context.chain.ancestry.map((record) => record.event.id));
     return `<div class="cx-reader-title"><h3>${ui('会话请求历史', 'Session request history')}</h3><span>${context.conversationRecords.length}</span></div><p class="cx-scope-note">${ui('保留截至当前请求的所有已捕获调用，包括重发、重试和压缩前的记录。这里是审计历史，不是把所有请求重复拼入当前模型输入。', 'All captured calls through the selected request, including resends, retries and pre-compaction records. This is audit history, not extra input appended to the current model context.')}</p><div class="cx-session-history">${context.conversationRecords.map((record) => `<section><h4><button type="button" data-context-request="${escape(record.event.id)}">${ui('网络请求', 'Wire request')} ${context.requests.findIndex((entry) => entry.id === record.event.id) + 1}</button><span>${activeIds.has(record.event.id) ? ui('当前上下文来源', 'Current snapshot source') : ui('历史记录', 'Audit record')}</span></h4><p><code>${escape(record.body.client_metadata?.turn_id || `run ${record.event.runId}`)}</code></p><details><summary>${ui('原始请求', 'Raw request')}</summary><pre>${escape(json(record.body))}</pre></details><details><summary>${ui('本次响应', 'Response')} · ${record.output.length}</summary><pre>${escape(json(record.output))}</pre></details></section>`).join('')}</div>`;
@@ -426,7 +434,7 @@ function renderNode(context, node, nodes, visible) {
   return `<div class="cx-reader-title"><div><span class="cx-kicker">${escape(node.group.toUpperCase())}</span><h3>${escape(node.title)}</h3></div><button type="button" data-context-copy="${escape(node.id)}">${ui('复制内容', 'Copy content')}</button></div>${metadata}${declarationSources(context, node)}${node.origin === 'declaration' ? `<p class="cx-notice">${ui('历史请求中的顶层声明，仅作为关联证据展示，不保证仍在当前请求中生效。', 'A top-level declaration from a prior request, shown only as linked evidence; it may no longer apply to this request.')}</p>` : ''}${content}`;
 }
 
-export function renderContextWorkbench(context, { selectedNode = 'overview', group = 'all', query = '', directoryOpen = true } = {}) {
+export function renderContextWorkbench(context, { selectedNode = 'overview', group = 'all', query = '', directoryOpen = true, renderMarkdown } = {}) {
   const nodes = buildContextNodes(context);
   const selected = nodes.find((node) => node.id === selectedNode) || nodes[0];
   const needle = query.trim().toLowerCase();
@@ -465,6 +473,6 @@ export function renderContextWorkbench(context, { selectedNode = 'overview', gro
     ${warning ? `<p class="cx-warning">${warning}</p>` : ''}
     ${context.legacyReplay ? `<p class="cx-warning">${ui('此请求包含旧版 viewer 拼接的历史文本，不代表 Codex 原生多轮上下文。原始内容保留，未伪装拆分。', 'This request contains history text assembled by an older viewer, not native Codex multi-turn context. Original content is preserved without artificial splitting.')}</p>` : ''}
     <div class="cx-body">
-    <article class="cx-reader" aria-label="${ui('上下文内容', 'Context content')}" tabindex="-1">${renderNode(context, selected, nodes, visible)}</article></div>
+    <article class="cx-reader" aria-label="${ui('上下文内容', 'Context content')}" tabindex="-1">${renderNode(context, selected, nodes, visible, renderMarkdown)}</article></div>
     <footer class="cx-footnote">${ui('仅展示捕获内容 · Skills 是原文的提取视图 · 字符数不是 token 数', 'Captured evidence only · Skills are extracted views · Characters are not tokens')}</footer></section></div>` };
 }

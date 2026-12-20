@@ -140,8 +140,9 @@ test('the specified CLI executable receives the proxy override, not unrelated co
 });
 
 const playwright = process.env.I18N_PLAYWRIGHT_PATH;
-test(
-  'workspace: inspect compressed HTTP and binary WebSocket capture after delayed usage, reload and resume',
+for (const configured of [false, true]) test(
+  'workspace: inspect compressed HTTP and binary WebSocket capture after delayed usage, reload and resume (' +
+    (configured ? 'configured endpoint' : 'default endpoint') + ')',
   {
     skip: !playwright,
     timeout: 50000
@@ -175,7 +176,10 @@ test(
       const decoder = req.headers['content-encoding'] === 'zstd' ? zlib.zstdDecompressSync : zlib.gunzipSync;
       requests.push(JSON.parse(decoder(Buffer.concat(chunks)).toString()));
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ id: 'resp_' + requests.length, status: 'completed', output: [] }));
+      res.end(JSON.stringify({ id: 'resp_' + requests.length, status: 'completed', output: [
+        { type: 'message', role: 'assistant', phase: 'commentary', content: [{ type: 'output_text', text: 'checking' }] },
+        { type: 'message', role: 'assistant', phase: 'final_answer', content: [{ type: 'output_text', text: reply }] }
+      ] }));
     });
     const sockets = new WebSocketServer({ server: upstream });
     sockets.on('connection', (ws, req) => ws.on('message', (data, binary) => {
@@ -205,6 +209,7 @@ test(
     upstream.listen(0, '127.0.0.1');
     await once(upstream, 'listening');
     const origin = 'http://127.0.0.1:' + upstream.address().port;
+    if (configured) await fs.writeFile(configPath, 'model="fixture"\nopenai_base_url="' + origin + '/gateway/v1/"\n');
     // No proxy address in the fixture. The viewer has to inject its own command-line option.
     await fs.writeFile(
       bin,
@@ -237,6 +242,7 @@ test(
         ' });',
         '}',
         'send().then(()=>{',
+        ' emit({type:"item.completed",item:{type:"command_execution",id:"test-cmd",command:"pwd",status:"completed",exit_code:0}});',
         ' emit({type:"item.completed",item:{type:"agent_message",text:' + JSON.stringify(reply) + '}});',
         ' emit({type:"turn.completed",usage:{input_tokens:300,output_tokens:21}});',
         '});'
@@ -313,6 +319,8 @@ test(
     };
     await page.goto(url);
     await page.waitForFunction(() => document.querySelector('#workspaceGuard').dataset.state === 'ready');
+    const version = JSON.parse(await fs.readFile(new URL('../package.json', import.meta.url))).version;
+    assert.equal(await page.locator('#viewerVersion').innerText(), 'v' + version);
     const checkUsage = async () => {
       await page.locator('#contextWindow > summary').click();
       await page.waitForFunction(() => document.querySelectorAll('.context-usage-tokens[data-count]').length === 5);
@@ -381,7 +389,16 @@ test(
         requests
       );
       assert.equal(requests.length, i);
-      assert.deepEqual(routes.at(-1), ['/backend-api/codex/responses', i === 2 ? 'binary' : zlib.zstdCompressSync ? 'zstd' : 'gzip']);
+      assert.deepEqual(routes.at(-1), [configured ? '/gateway/v1/responses' : '/backend-api/codex/responses', i === 2 ? 'binary' : zlib.zstdCompressSync ? 'zstd' : 'gzip']);
+      const start = snapshot.events.findLast(e => e.type === 'session.request');
+      assert.ok(start.payload.injected_base_urls.openai_base_url.startsWith('http://127.0.0.1:'));
+      assert.equal(start.payload.capture_route, configured ? 'configured' : 'default');
+      const inspected = inspectRequestContext(snapshot.events, captured.at(-1).id);
+      assert.equal(inspected.reply, reply);
+      assert.equal(inspected.replySource, i === 1 ? 'model' : 'cli');
+      assert.equal(await page.locator('.cx-reply h2').textContent(), '阅读结果');
+      assert.equal(await page.locator('.cx-reply blockquote strong').textContent(), '摘要');
+      assert.equal(await page.locator('.cx-reply img').count(), 0);
       assert.equal(snapshot.events.at(-1).type, 'native.context');
       await page.waitForFunction(
         (n) => document.querySelector('#contextWindowValue').textContent.includes(String(n)),
@@ -435,6 +452,111 @@ test(
       previousUsage = currentUsage;
       t.diagnostic('Five local token counts in turn ' + i + ': ' + previousUsage.join(', '));
     }
+    const firstTool = page.locator('[data-open-tool-trace="1"]');
+    await firstTool.evaluate(button => { button.closest('details').open = true; });
+    await firstTool.click();
+    await page.locator('.cx-harness-evidence').waitFor({ timeout: 4000 });
+    assert.equal(await page.locator('#followEvents').isChecked(), false);
+    assert.equal(await page.locator('#traceSessionScope').inputValue(), 'conversation');
+    assert.equal(await active.getAttribute('data-context-request'),
+      await page.locator('.cx-call').first().getAttribute('data-context-request'));
     assert.deepEqual(errors, []);
   }
 );
+
+test('workspace without wire capture: tool link, native inputs, token estimates, answer and reload', {
+  skip: !playwright, timeout: 40000
+}, async t => {
+  const { chromium } = await import(pathToFileURL(playwright).href);
+  const { startServer } = await import(process.env.CONTEXT_VIEWER_ENTRY
+    ? pathToFileURL(process.env.CONTEXT_VIEWER_ENTRY).href : '../src/live-server.js');
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cv-missing-'));
+  const bin = path.join(root, 'codex');
+  const sessions = path.join(root, 'sessions');
+  const configPath = path.join(root, 'config.toml');
+  const answer = 'result <img src=x onerror=alert(1)>';
+  const task = 'Check the working directory';
+  await fs.mkdir(sessions);
+  await fs.writeFile(configPath, 'model="fixture"\n');
+  const cli = [
+    { type: 'thread.started', thread_id: thread },
+    { type: 'turn.started' },
+    { type: 'item.completed', item: { type: 'command_execution', id: 'cmd', command: 'pwd', status: 'completed', aggregated_output: 'local output' } },
+    { type: 'item.completed', item: { type: 'agent_message', text: answer } },
+    { type: 'turn.completed', usage: { input_tokens: 140, output_tokens: 10 } }
+  ];
+  await fs.writeFile(bin, '#!/usr/bin/env node\nfor(const event of ' + JSON.stringify(cli) +
+    ') console.log(JSON.stringify(event));\n', { mode: 0o700 });
+  const service = await startServer({ port: 0, options: { proxy: false, codexHome: root, configPath, codexBin: bin, workdir: root } });
+  const url = 'http://127.0.0.1:' + service.server.address().port;
+  let browser;
+  t.after(async () => {
+    await browser?.close();
+    service.stopRunner(); service.closeSockets(); await service.stopProxy();
+    service.server.closeAllConnections();
+    await new Promise(resolve => service.server.close(resolve));
+    await fs.rm(root, { recursive: true, force: true });
+  });
+  browser = await chromium.launch({ channel: 'chrome', headless: true });
+  const page = await browser.newPage({ viewport: { width: 1360, height: 920 } });
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.goto(url);
+  await page.waitForFunction(() => document.querySelector('#workspaceGuard').dataset.state === 'ready');
+  await page.locator('#task').fill(task);
+  await page.locator('#runTask').click();
+  await page.locator('.role-assistant:not(.role-pending)').waitFor();
+  const { events } = await fetch(url + '/api/snapshot').then(r => r.json());
+  assert.equal(events.some(e => e.type === 'model.request'), false);
+  const { submission_id, injected_base_urls, cwd } = events.find(e => e.type === 'session.request').payload;
+  assert.equal(injected_base_urls, null);
+  const openTrace = async () => {
+    const button = page.locator('[data-open-tool-trace="1"]');
+    await button.evaluate(el => { el.closest('details').open = true; });
+    await button.click();
+    await page.locator('.cv-local-trace').waitFor({ timeout: 5000 });
+    assert.equal(await page.locator('.cv-local-trace .cx-document pre').textContent(), task);
+    assert.equal(await page.locator('.cv-local-trace .conversation-bubble-text p').textContent(), answer);
+    assert.equal(await page.locator('.cv-local-trace img, [data-context-json="copy"]').count(), 0);
+    assert.match(await page.locator('.cv-local-trace .conversation-tools').textContent(), /local output/);
+  };
+  await openTrace();
+  await page.locator('.cv-local-trace .cx-scope-note').waitFor({ timeout: 4000 });
+  assert.equal(await page.locator('.cv-local-layer').count(), 0);
+  const timestamp = events.find(e => e.type === 'turn.started').timestamp;
+  const items = [
+    { type: 'message', role: 'developer', content: 'System rules' },
+    { type: 'message', role: 'developer', content: '<skills_instructions>\n- pdf: Inspect documents\n</skills_instructions>' },
+    { type: 'additional_tools', tools: [{ type: 'function', name: 'pwd' }, { type: 'function', name: 'mcp__docs__read' }] },
+    { type: 'message', role: 'user', content: task },
+    { type: 'function_call', call_id: 'cmd', name: 'pwd', arguments: '{}' },
+    { type: 'function_call_output', call_id: 'cmd', output: 'local output' }
+  ];
+  const rows = [
+    { type: 'session_meta', payload: { id: thread, source: 'exec', creator_account_id: 'private-metadata' } },
+    { type: 'event_msg', payload: { type: 'task_started', turn_id: 't' } },
+    { type: 'turn_context', payload: { turn_id: 't', cwd } },
+    ...items.map(payload => ({ type: 'response_item', payload })),
+    { type: 'response_item', payload: { type: 'message', role: 'assistant', content: answer } },
+    { type: 'event_msg', payload: { type: 'task_complete', turn_id: 't', last_agent_message: answer } }
+  ];
+  await fs.writeFile(path.join(sessions, 'rollout-' + thread + '.jsonl'),
+    rows.map(row => JSON.stringify({ ...row, timestamp })).join('\n') + '\n');
+  const endpoint = url + '/api/native-trace?run_id=1&submission_id=' + submission_id;
+  const headers = { 'X-Codex-Viewer': 'native-trace' };
+  assert.equal((await fetch(endpoint)).status, 403);
+  assert.equal((await fetch(endpoint + 'wrong', { headers })).status, 404);
+  assert.deepEqual(await fetch(endpoint, { headers }).then(r => r.json()), { source: 'codex-rollout', items, answer });
+  await page.reload();
+  await page.locator('.role-assistant').waitFor();
+  await page.locator('#contextWindow > summary').click();
+  await page.waitForFunction(() => document.querySelectorAll('.context-usage-tokens[data-count]').length === 5, null, { timeout: 5000 });
+  assert.match(await page.locator('#contextUsagePartial').textContent(), /本地会话记录|local session/i);
+  assert.ok(await page.locator('.context-usage-tokens').evaluateAll(rows => rows.every(row => Number(row.dataset.count) > 0)));
+  await page.keyboard.press('Escape');
+  await openTrace();
+  await page.locator('.cv-local-layer').first().waitFor({ timeout: 4000 });
+  assert.equal(await page.locator('.cv-local-layer').count(), 4);
+  if (process.env.UI_SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.UI_SCREENSHOT_DIR, 'local-record.png') });
+  assert.deepEqual(errors, []);
+});

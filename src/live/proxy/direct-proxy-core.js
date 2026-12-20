@@ -99,6 +99,19 @@ export class DirectBackendProxy {
     this.eventSeq = 0;
     this.responseTimeoutMs = Number(responseTimeoutMs) || 180000;
     this.relays = new Set();
+    this.providerRoutes = new Map();
+  }
+
+  // Only register destinations read by the server from its own Codex config.
+  // An existing terminal must never be redirected by a later config change.
+  providerBase(runId, base) {
+    if (!base) return this.baseUrl() + '/_cv/' + runId;
+    let key = this.providerRoutes.get(base);
+    if (!key) {
+      key = randomUUID();
+      this.providerRoutes.set(base, key);
+    }
+    return this.baseUrl() + '/_provider/' + key + '/' + runId;
   }
 
   /**
@@ -151,6 +164,22 @@ export class DirectBackendProxy {
   }
 
   target(req) {
+    if (req.url.startsWith('/_provider/')) {
+      const incoming = new URL(req.url, this.baseUrl());
+      const route = /^\/_provider\/([\w-]+)\/(\d+)(\/.*)$/.exec(incoming.pathname);
+      const base = route && [...this.providerRoutes].find(([, key]) => key === route[1])?.[0];
+      if (!base) throw new Error('Unknown provider route');
+      const endpoint = route[3];
+      const upstream = new URL(base + endpoint + incoming.search);
+      if (upstream.origin === this.baseUrl()) throw new Error('Recursive provider route');
+      return {
+        runId: Number(route[2]),
+        providerPath: endpoint,
+        transportUrl: upstream.href,
+        url: upstream.origin + '/[configured]' + endpoint,
+        capture: /^\/(?:responses|chat\/completions|compact|realtime)(?:\/|$)/.test(endpoint)
+      };
+    }
     const target = resolveProxyTarget(req.url, {
       openAiOrigin: this.openAiOrigin,
       chatgptOrigin: this.chatgptOrigin,
@@ -268,10 +297,11 @@ export class DirectBackendProxy {
       return;
     }
     const { url, capture, runId = this.getRunId() } = target;
-    const upstream = new URL(url);
+    const upstream = new URL(target.transportUrl || url);
     const request_id = randomUUID();
     const method = req.method || 'GET';
     const meta = { request_id, runId, method, url };
+    if (target.providerPath) meta.provider_path = target.providerPath;
     const tunnel = new AbortController();
     let upstreamReq,
       timer,
@@ -334,7 +364,7 @@ export class DirectBackendProxy {
       upstreamReq = (secure ? https : http).request(upstream, {
         method,
         headers: { ...sanitizeForwardHeaders(req.headers), host: upstream.host },
-        agent: getProxyAgent(url, tunnel.signal),
+        agent: getProxyAgent(upstream.href, tunnel.signal),
         ...(secure ? upstreamTls() : {})
       });
     } catch (error) {

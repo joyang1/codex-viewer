@@ -878,7 +878,9 @@ export function deriveModelTraceEvents(sourceEvent, { runId = 0, nextSeq = () =>
     return [];
   }
 
-  if (sourceEvent.type === 'network.ws.frame' && (isCodexGatewayResponsesUrl(sourceEvent.url || '') || isResponsesApiUrl(sourceEvent.url || ''))) {
+  const apiPath = sourceEvent.provider_path ? '/v1' + sourceEvent.provider_path : sourceEvent.url || '';
+  const responses = isCodexGatewayResponsesUrl(apiPath) || isResponsesApiUrl(apiPath);
+  if (sourceEvent.type === 'network.ws.frame' && responses) {
     const body = sourceEvent.body_json;
     if (!body || typeof body !== 'object') {
       return [];
@@ -898,7 +900,7 @@ export function deriveModelTraceEvents(sourceEvent, { runId = 0, nextSeq = () =>
       return [];
     }
 
-    if (isResponsesApiUrl(sourceEvent.url || '') || isCodexGatewayResponsesUrl(sourceEvent.url || '')) {
+    if (responses) {
       return buildResponsesRequestEvent(sourceEvent, body, {
         runId,
         nextSeq,
@@ -907,7 +909,7 @@ export function deriveModelTraceEvents(sourceEvent, { runId = 0, nextSeq = () =>
       });
     }
 
-    if (isChatCompletionsApiUrl(sourceEvent.url || '')) {
+    if (isChatCompletionsApiUrl(apiPath)) {
       return buildChatCompletionsRequestEvent(sourceEvent, body, {
         runId,
         nextSeq
@@ -921,7 +923,7 @@ export function deriveModelTraceEvents(sourceEvent, { runId = 0, nextSeq = () =>
       return [buildDerivedEvent({runId,nextSeq,sourceEvent,type:'model.response.error',category:'error',
         summary:truncateText(error.message || sourceEvent.summary,240),payload:{error,status:sourceEvent.status}})];
     }
-    if (isResponsesApiUrl(sourceEvent.url || '') || isCodexGatewayResponsesUrl(sourceEvent.url || '')) {
+    if (responses) {
       const body = sourceEvent.body_json;
       if (body && typeof body === 'object') {
         if (typeof body.type === 'string' && body.type.trim()) {
@@ -953,7 +955,7 @@ export function deriveModelTraceEvents(sourceEvent, { runId = 0, nextSeq = () =>
       return derived;
     }
 
-    if (isChatCompletionsApiUrl(sourceEvent.url || '')) {
+    if (isChatCompletionsApiUrl(apiPath)) {
       const body = sourceEvent.body_json;
       if (body && typeof body === 'object') {
         return deriveChatCompletionsResponseEvents(sourceEvent, body, {

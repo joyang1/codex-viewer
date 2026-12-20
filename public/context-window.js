@@ -1,4 +1,4 @@
-import { contextComposition, CONTEXT_CATEGORIES, latestInputRequest } from './context-breakdown.js';
+import { contextComposition, CONTEXT_CATEGORIES, latestInputRequest, measureContextComposition } from './context-breakdown.js';
 import { matchesRequest, requestScope } from './context-chain.js';
 import { failedResponse, isSetup } from './context-selection.js';
 import { t } from './i18n.js';
@@ -110,14 +110,17 @@ export function mountContextWindow(container) {
   }
   function renderComposition() {
     if (!root.open) return;
-    const { events = [], retained } = observation;
-    const request = latestInputRequest(events, observation);
+    const { events = [], retained, evidence } = observation;
+    const request = evidence ? evidence.trace : latestInputRequest(events, observation);
     // An appended output delta doesn't change this input. Recompute if older
     // evidence was evicted or a new snapshot replaced the request.
     const position = request ? events.lastIndexOf(request) : -1;
     if (!cache || cache.request !== request || cache.position !== position || cache.first !== events[0]) {
       const segments = [];
-      const value = request && contextComposition(events, { ...observation, onText: (key, text) => segments.push([key, text]) });
+      const onText = (key, text) => segments.push([key, text]);
+      const value = evidence?.trace
+        ? measureContextComposition({}, evidence.trace.items, onText)
+        : request && contextComposition(events, { ...observation, onText });
       cache = { id: ++sequence, request, position, first: events[0], value };
       if (value?.total) estimate(segments);
     }
@@ -131,9 +134,13 @@ export function mountContextWindow(container) {
     toggle.hidden = !data?.total || cache.tokens === null;
     toggle.dataset.i18n = tokens ? 'contextUsage.toChars' : 'contextUsage.toTokens';
     toggle.textContent = t(toggle.dataset.i18n);
-    root.querySelector('#contextUsageEmpty').hidden = Boolean(data?.total);
+    const empty = root.querySelector('#contextUsageEmpty');
+    empty.hidden = Boolean(data?.total);
+    empty.dataset.i18n = evidence?.loading ? 'trace.loadingRecord' : evidence ? 'trace.' + evidence.reason : 'contextUsage.empty';
+    empty.textContent = t(empty.dataset.i18n);
     root.querySelector('.context-usage-legend').hidden = !data?.total;
     root.querySelector('#contextUsagePartial').textContent = [
+      evidence?.trace && t('contextUsage.local'),
       retained && t('contextUsage.previous', { count: retained.turn }),
       data?.incomplete && t('contextUsage.partial'),
       data?.total && cache.tokens === null && t('contextUsage.unavailable'),
@@ -154,7 +161,8 @@ export function mountContextWindow(container) {
       root.querySelector(`.context-usage-stack [data-category="${key}"]`).style.width = `${percent}%`;
     }
     root.querySelector('#contextUsageExcluded').textContent = data ? t('contextUsage.excluded', data.excluded) : '';
-    root.querySelector('#contextUsageRequest').textContent = data ? `${t('contextUsage.request')}: ${data.requestId}` : '';
+    root.querySelector('#contextUsageRequest').textContent = evidence?.trace ? t('trace.localNote')
+      : data ? `${t('contextUsage.request')}: ${data.requestId}` : '';
   }
   function render() {
     const data = latest;

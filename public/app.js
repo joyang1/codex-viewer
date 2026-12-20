@@ -10,13 +10,14 @@ import { projectName, renderSessionNavigation, normalizeConversationTitle, conve
 import { renderRoleLabel, renderModelLabel } from './conversation-labels.js';
 import { runControlState, pendingSnapshot } from './run-controls.js';
 import { mountJsonTree } from './json-tree.js';
-import { capturedAssistantMessages, capturedAssistantText } from './conversation-output.js';
+import { capturedAssistantMessages, capturedAssistantText, cliAnswer } from './conversation-output.js';
 import { renderFileTree, fileTreeToggleState, fileTreeIcon } from './file-tree.js';
 import { createProjectPicker } from './project-picker.js';
 import { nativeThreadId, needsNativeSession, nativeTaskPayload } from './native-session.js';
 import { mergeAttachmentBatch, attachmentSubmissionError, attachmentTypeLabel, attachmentDeliveryLabel } from './attachment-state.js';
 import { archiveConversation, ARCHIVE_KEY, mountComposerFeedback, persistedAttachments } from './composer-feedback.js';
 import { renderToolActivity } from './tool-activity.js';
+import { createEvidenceReader, generationForRun, renderRunEvidence } from './run-evidence.js';
 import { contextWindowState, mountContextWindow } from './context-window.js';
 import { t, refresh as refreshUi } from './i18n.js';
 import { newConversationId, upgradeConversationStore, updateWorkspaceConversation, historyRecords, renderConversationHistory } from './conversation-history.js';
@@ -1114,6 +1115,13 @@ new ResizeObserver(fitComposerMenu).observe(els.inputWorkspace);
 window.addEventListener('resize', fitComposerMenu);
 let serverNativeSession = null;
 let contextPollPending = false;
+const evidenceFor = createEvidenceReader(() => {
+  renderContextWindow();
+  if (state.appTab === 'visualization' && state.detailTab === 'context') renderEventDetail();
+});
+const meter = document.querySelector('#contextWindow');
+meter.addEventListener('toggle', () => { if (meter.open) renderContextWindow(); });
+
 function renderContextWindow() {
   const conversation = state.conversation;
   const events = conversationEvents();
@@ -1135,9 +1143,11 @@ function renderContextWindow() {
     models: modelOptions
   });
   if (windowData.model) windowData.modelLabel = modelDisplayName(windowData.model);
-  const retained = previousTurnContext(events, conversation);
+  const evidence = evidenceFor(events, (pending || conversation.turns.at(-1))?.run_id, meter.open);
+  const retained = evidence?.ended ? null : previousTurnContext(events, conversation);
   const inputTurn = retained ? conversation.turns[retained.turn - 1] : pending || conversation.turns.at(-1);
-  contextWindow.update(windowData, { events, threadId: nativeThreadId(conversation), runId: inputTurn?.run_id, retained });
+  contextWindow.update(windowData, { events, threadId: nativeThreadId(conversation), runId: inputTurn?.run_id, retained,
+    evidence: evidence?.ended && !retained ? evidence : null });
   refreshUi(document.querySelector('#contextWindow'));
 }
 async function refreshNativeContext() {
@@ -1515,7 +1525,7 @@ function renderConversationThread() {
   for (const [index, turn] of turns.entries()) {
     const turnLabel = t('session.turn', { count: index + 1 });
     const modelLabel = String(turn?.model || '').trim();
-    const assistantText = String(turn?.assistant || '').trim();
+    const assistantText = String(turn?.assistant || '').trim() || cliAnswer(evidence, turn.run_id) || capturedAssistantText(evidence, turn.run_id);
     const failure = turn.interrupted ? null : turn.failure || conversationFailure(evidence, turn.run_id);
     const diagnostic = compactDiagnostic(failure?.message);
     blocks.push(`
@@ -1664,10 +1674,7 @@ function extractLatestTurnArtifacts(runId) {
   const rounds = buildResponseFlow(runEvents.at(-1), runEvents);
   const latest = rounds.at(-1);
   // The CLI final answer takes precedence over commentary and duplicate wire snapshots.
-  const messages = runEvents.filter(entry => entry.type === 'item.completed' &&
-    entry.item?.type === 'agent_message' && entry.item?.phase !== 'commentary' && entry.item?.text?.trim?.());
-  const final = messages.findLast(entry => entry.item.phase === 'final_answer') || messages.at(-1);
-  const assistant = final?.item.text.trim() || capturedAssistantText(runEvents, runId) ||
+  const assistant = cliAnswer(runEvents, runId) || capturedAssistantText(runEvents, runId) ||
     rounds.findLast(round => !round.response?.errorEvent && round.response?.texts?.length)?.response.texts.join('\n\n').trim() || '';
   if (!latest) return { assistant, tools: [] };
   const tools = Array.isArray(latest.tools)
@@ -5498,6 +5505,20 @@ function renderContextInspector() {
   const events = traceEvents();
   const follow = els.followEvents.checked;
   const scoped = conversationEvents();
+  const current = events.findLast(event => event.id === state.selectedEventId);
+  const local = current && scoped.includes(current) ? evidenceFor(scoped, current.runId, true) : null;
+  if (local && (local.ended || (!follow && state.contextNode === 'harness'))) {
+    const key = [current.runId, local.reason, local.loading, local.trace?.items.length, local.run.length, t('trace.context')].join(':');
+    if (state.contextRendered?.localKey !== key || state.contextRendered?.start !== local.start) {
+      state.contextInspection = null;
+      state.contextRendered = { localKey: key, start: local.start };
+      state.contextNodes = [];
+      state.contextJsonTree = null;
+      els.contextInspector.innerHTML = renderRunEvidence(local, renderMarkdownHtml);
+      refreshUi(els.contextInspector);
+    }
+    return;
+  }
   const handoff = follow && (events === scoped || scoped.some(event => event.id === state.selectedEventId))
     ? previousTurnContext(scoped, state.conversation) : null;
   const selection = handoff?.id ?? contextSelectionId(events, state.selectedEventId, follow);
@@ -5536,18 +5557,18 @@ function renderContextInspector() {
   const renderKey = JSON.stringify([context.event.id, context.requests.length, context.sourceAvailable, context.truncated, context.referencedResponse?.id, state.contextNode, state.contextView, state.contextQuery, state.contextScope, context.chain.current.output.length, context.chain.current.response?.id, context.chain.calls.map((call) => call.results.length), context.chain.issues, context.harness.boundaries.map((event) => event.id), context.harness.executions.map(({ event }) => event.id), context.harness.relatedRuns]);
   const notice = handoff ? t(handoff.waiting ? 'trace.awaitingRequest' : 'trace.noGeneration', { count: handoff.turn })
     : preview ? t('trace.sameRunPreview', { id: preview.runId }) : '';
-  if (state.contextRendered?.key === renderKey && state.contextRendered.body === context.body) {
+  if (state.contextRendered?.key === renderKey && state.contextRendered.body === context.body && state.contextRendered.reply === context.reply) {
     const status = els.contextInspector.querySelector('.cx-handoff');
     if (status.textContent !== notice) status.textContent = notice;
     return;
   }
   const directoryOpen = els.contextInspector.querySelector('.cx-directory')?.open ?? !window.matchMedia('(max-width: 760px)').matches;
-  const result = renderContextWorkbench(context, { selectedNode: state.contextNode, group: state.contextView, query: state.contextQuery, directoryOpen });
+  const result = renderContextWorkbench(context, { selectedNode: state.contextNode, group: state.contextView, query: state.contextQuery, directoryOpen, renderMarkdown: renderMarkdownHtml });
   const old = els.contextInspector;
   const sameRequest = state.contextRendered?.eventId === context.event.id && state.contextRendered?.scope === context.scope;
   const sameDirectory = sameRequest && state.contextRendered?.query === state.contextQuery && state.contextRendered?.group === state.contextView;
   const openGroups = sameDirectory ? new Map([...old.querySelectorAll('[data-context-directory]')].map(element => [element.dataset.contextDirectory, element.open])) : null;
-  const disclosures = sameRequest ? ['.cx-identity', '.cx-reference', '.cx-method', '.cx-json-description'].map(selector => [selector, old.querySelector(selector)?.open]) : [];
+  const disclosures = sameRequest ? ['.cx-identity', '.cx-reference', '.cx-method', '.cx-reply', '.cx-json-description'].map(selector => [selector, old.querySelector(selector)?.open]) : [];
   const focused = old.contains(document.activeElement) ? document.activeElement : null;
   const searchSelection = focused?.id === 'contextNodeSearch' ? [focused.selectionStart, focused.selectionEnd, focused.selectionDirection] : null;
   const focusedPath = sameRequest && focused?.matches('.jt-summary') ? focused.parentElement.dataset.jsonPath : null;
@@ -5564,7 +5585,7 @@ function renderContextInspector() {
   }));
   state.contextNodes = result.nodes;
   state.contextNode = result.selected.id;
-  state.contextRendered = { key: renderKey, body: context.body, eventId: context.event.id, scope: context.scope, query: state.contextQuery, group: state.contextView };
+  state.contextRendered = { key: renderKey, body: context.body, reply: context.reply, eventId: context.event.id, scope: context.scope, query: state.contextQuery, group: state.contextView };
   old.innerHTML = result.html;
   old.querySelector('.cx-handoff').textContent = notice;
   state.contextJsonTree = null;
@@ -5601,6 +5622,7 @@ function setContextJsonMode(mode) {
 
 function setEvents(events) {
   state.events = Array.isArray(events) ? events.slice() : [];
+  if (state.conversation.turns.some(turn => !turn.assistant && !turn.interrupted)) renderConversationThread();
   const scopedEvents = traceEvents();
   renderStats(state.stats);
   renderContextWindow();
@@ -5744,6 +5766,12 @@ function renderCaptureStatus(capture) {
   els.captureNotice.textContent = notices.join(' ');
 }
 
+function renderViewerVersion(version) {
+  const label = document.querySelector('#viewerVersion');
+  label.textContent = version ? 'v' + version : '';
+  label.hidden = !version;
+}
+
 function handleMessage(raw) {
   let message = null;
   try {
@@ -5767,6 +5795,7 @@ function handleMessage(raw) {
 
   if (message.type === 'snapshot') {
     if (reconnectAttempts) composerFeedback.clear();
+    renderViewerVersion(message.version);
     state.snapshotReady=true;
     // The snapshot can beat /api/status. Load its workspace before matching
     // the saved submission, not after we already checked an empty conversation.
@@ -6759,6 +6788,7 @@ function bootstrap() {
     .then((payload) => {
       // A slow bootstrap GET must not rewind newer WebSocket state.
       if (!state.snapshotReady) {
+        renderViewerVersion(payload.version);
         state.activeRunId = Number(payload.runId || 0);
         renderStatus(payload.status || {});
         acceptNativeSession(payload.native_session);
@@ -6799,13 +6829,22 @@ function bootstrap() {
     }
     const target = event.target.closest('[data-open-tool-trace]');
     if (!target) return;
-    const request = conversationEvents().findLast((entry) => entry.type === 'model.request' && String(entry.runId) === target.dataset.openToolTrace);
-    if (!request) { setNote('当前缓存中没有对应模型请求。', true); return; }
-    state.selectedEventId = request.id;
+    const events = conversationEvents();
+    const runId = Number(target.dataset.openToolTrace);
+    const request = generationForRun(events, runId);
+    const selected = request || events.findLast(e => e.runId === runId && e.type === 'item.completed')
+      || events.findLast(e => e.runId === runId);
+    if (!selected) return;
+    state.traceScope = 'conversation';
+    document.querySelector('#traceSessionScope').value = 'conversation';
+    resetTraceSelection();
+    els.followEvents.checked = false;
+    state.selectedEventId = selected.id;
     state.contextNode = 'harness';
+    renderTraceIdentity();
     setAppTab('visualization');
     setViewerTab('request');
-    renderEventDetail();
+    els.contextInspector.querySelector('.cx-reader, .cv-local-trace')?.scrollTo(0, 0);
   });
   els.start.addEventListener('click', startCommand);
   els.stop.addEventListener('click', stopCurrentRun);

@@ -2,7 +2,7 @@ import { inspectHarnessEvidence } from './harness-evidence.js';
 
 const escape = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 
-export function renderToolActivity(events, runId) {
+export function renderToolActivity(events, runId, { showTrace = true } = {}) {
   const { executions } = inspectHarnessEvidence(events, runId);
   if (!executions.length) return '';
   return `<details class="conversation-tools" data-tool-detail="run:${escape(runId)}" open><summary><span class="tool-ui-label">工具执行</span><span>${executions.length}</span></summary>
@@ -15,5 +15,5 @@ export function renderToolActivity(events, runId) {
         <p class="tool-source"><span class="tool-ui-label">原生 CLI 事件</span> · <code>${escape(event.id)}</code>${item.exit_code != null ? ` · exit_code: ${escape(item.exit_code)}` : ''}</p>
         ${output != null ? `<pre class="tool-raw-output" tabindex="0">${escape(typeof output === 'string' ? output : JSON.stringify(output, null, 2))}</pre>` : '<p class="tool-ui-label">此事件未提供输出正文，请查看请求追踪中的模型工具回传。</p>'}
         <details><summary class="tool-ui-label">原始执行项 JSON</summary><pre class="tool-raw-output">${escape(JSON.stringify(item, null, 2))}</pre></details></details>`;
-    }).join('')}<button type="button" data-open-tool-trace="${escape(runId)}">查看工具回传如何进入上下文</button></details>`;
+    }).join('')}${showTrace ? `<button type="button" data-open-tool-trace="${escape(runId)}">查看工具回传如何进入上下文</button>` : ''}</details>`;
 }
