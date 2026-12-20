@@ -29,9 +29,9 @@ export function extractContextMetadata(lines, threadId) {
   return latest;
 }
 
-export function createNativeContextReader(sessionsRoot) {
-  const paths = new Map();
-  async function locate(threadId) {
+export function createRolloutLocator(sessionsRoot, paths = new Map()) {
+  return async function locate(threadId) {
+    if (!UUID.test(threadId || '')) return null;
     if (paths.has(threadId)) return paths.get(threadId);
     const pending = [sessionsRoot];
     let count = 0;
@@ -46,7 +46,12 @@ export function createNativeContextReader(sessionsRoot) {
       }
     }
     return null;
-  }
+  };
+}
+
+export function createNativeContextReader(sessionsRoot) {
+  const paths = new Map();
+  const locate = createRolloutLocator(sessionsRoot, paths);
   return async (threadId) => {
     if (!UUID.test(threadId || '')) return null;
     const file = await locate(threadId);

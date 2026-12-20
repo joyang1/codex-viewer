@@ -13,7 +13,8 @@ const cli = process.env.CONTEXT_NATIVE_CLI;
 const browserModule = process.env.I18N_PLAYWRIGHT_PATH;
 const quote = value => `'${String(value).replaceAll("'", "'\\''")}'`;
 
-test('image end-to-end: browser upload, real server and native CLI, proxy capture, reply and resume', {
+for (const direct of [false, true]) test('image end-to-end: browser upload, real server and native CLI, proxy capture, reply and resume (' +
+  (direct ? 'named provider' : 'existing proxy') + ')', {
   skip: !cli || !browserModule, timeout: 120000
 }, async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cv-image-ui-'));
@@ -69,7 +70,7 @@ test('image end-to-end: browser upload, real server and native CLI, proxy captur
   app = await startServer({ port: 0, options: { codexBin: bin, codexHome: home, configPath, workdir: workspace, attachmentDir: path.join(root, 'attachments') } });
   const url = `http://127.0.0.1:${app.server.address().port}`;
   const initial = await fetch(`${url}/api/snapshot`).then(res => res.json());
-  await fs.writeFile(configPath, `model_provider="fixture"\nmodel="gpt-5.4"\napproval_policy="never"\nsandbox_mode="read-only"\n[features]\nplugins=false\n[model_providers.fixture]\nname="local image fixture"\nbase_url="${initial.proxy.base_url}/v1"\nwire_api="responses"\nrequires_openai_auth=false\nrequest_max_retries=0\nstream_max_retries=0\n`);
+  await fs.writeFile(configPath, `model_provider="fixture"\nmodel="gpt-5.4"\napproval_policy="never"\nsandbox_mode="read-only"\n[features]\nplugins=false\n[model_providers.fixture]\nname="local image fixture"\nbase_url="${direct ? origin : initial.proxy.base_url}/v1"\nwire_api="responses"\nrequires_openai_auth=false\nrequest_max_retries=0\nstream_max_retries=0\n`);
   const { chromium } = await import(pathToFileURL(browserModule).href);
   browser = await chromium.launch({ channel: 'chrome', headless: true });
   const page = await browser.newPage({ viewport: { width: 1360, height: 960 }, colorScheme: 'light' });
@@ -87,6 +88,7 @@ test('image end-to-end: browser upload, real server and native CLI, proxy captur
     document.querySelector('.role-assistant')?.textContent.includes('Local image fixture reply 1.'));
   const first = await fetch(`${url}/api/snapshot`).then(res => res.json());
   assert.equal(first.status.exitCode, 0);
+  assert.ok(first.events.find(event => event.type === 'session.request').payload.injected_base_urls['model_providers.fixture.base_url']);
   const attachment = first.events.find(event => event.type === 'session.request').payload.attachments[0];
   assert.deepEqual(await fs.readFile(attachment.path), png, 'Upload preserves image bytes');
   assert.equal(requests.length, 1);

@@ -148,6 +148,10 @@ export function buildContextChain(events, selectedId, threads = nativeRunThreads
     if (id) { record.responseId = id; responseOwners.set(ownerKey, record); }
     if (truncated(sources.get(event.payload?.source_event_id))) record.issues.push('响应捕获已截断，无法确认续接输入');
     const item = event.payload?.item || event.payload?.message;
+    // Text-only streams are display evidence, not output items for continuation.
+    if (event.type === 'model.response.delta' || (event.type === 'model.response.message' && !item)) {
+      (record.replyFragments ??= []).push(event);
+    }
     if (['model.response.item', 'model.response.message', 'model.tool_call'].includes(event.type) && item) {
       const sourceId = event.payload?.source_event_id || event.id;
       const duplicate = record.outputSources.some(entry => entry.eventId === event.id);

@@ -26,14 +26,14 @@ Open [127.0.0.1:3789](http://127.0.0.1:3789). Already using Codex in a terminal?
 
 *One turn, two generation requests and one connection prewarm. All screenshots use synthetic data.*
 
-## What's new in 0.1.5
+## What's new in 0.1.6
 
-- **Inspect a turn.** Separate permissions, agent roles and tool registry changes from the system prompt. Jump from a registry change to the exact input that introduced it.
-- **See where tokens go.** Compare local token estimates for System Prompt, Tools, Conversation, MCP and Skills, or switch to character counts.
-- **Keep the trace in view.** Opening a task event can now show a labeled preview of a captured request from the same run. Compressed HTTP and binary WebSocket JSON are supported.
-- **Read and search.** Markdown tables, lists and code blocks render in live and saved conversations. Standalone Codex web search now uses the correct provider route.
+- **Capture configured endpoints.** Supported custom base URLs and named providers now go through the local proxy without losing the upstream path.
+- **Read the answer alongside the request.** Context overview renders the assistant reply in Markdown and identifies whether it came from the model response or the CLI. The original input stays unchanged.
+- **Follow a tool result to the right turn.** Opening a tool trace pins that run, even after a newer turn has finished.
+- **Diagnose missing requests.** If the proxy missed a request, Viewer distinguishes CLI events from matching local Codex session records. Token estimates based on those records are labeled separately.
 
-Upgrading? Stop the previous viewer, then run `npx @tommyyang94/codex-viewer@0.1.5 --port 3789`. Reload the browser tab.
+Upgrading? Stop the previous viewer, run `npx @tommyyang94/codex-viewer@0.1.6 --port 3789`, then reload the tab. Check for **v0.1.6** under **Codex Viewer** before sending a new message.
 
 ## Quick start
 
@@ -65,7 +65,11 @@ Choose how you want to run Codex:
 | **Web workspace** | Select a local project. Keep the local model default. Ask “Which file starts the proxy?” and send with Cmd/Ctrl + Enter. | Open **Request trace → Current conversation**. |
 | **Native terminal** | Open **Local proxy → Copy connection command**. Run it in a new terminal in your project, then use Codex normally. | Open **Request trace → All captures** to see independently connected sessions. |
 
-The terminal command redirects inference through a process-local `openai_base_url` while leaving `chatgpt_base_url` alone so model discovery and MCP keep their original routes. An explicit top-level custom inference URL takes precedence. It does not change global settings or attach to an already running desktop session. Custom providers may use a different endpoint. Check **Raw events** to confirm traffic reaches the proxy.
+Viewer overrides the inference address for the launched process only. It forwards to your configured `openai_base_url` or named provider's HTTP(S) `base_url`, preserving its path. It does not change `chatgpt_base_url`, edit your configuration or attach to an existing desktop session. Addresses with embedded credentials, query strings or fragments are left alone.
+
+**Only seeing the user message?** The current answer is an output, not part of the input. Open **Context overview** to see the reply separately. A CLI final answer is labeled as such and is never added to the raw request or its token count.
+
+If **Raw events** shows `session.request` but no `model.request`, check the running version under **Codex Viewer** and the proxy indicator. For a completed workspace turn, opening the trace or usage panel can read a matching local Codex session log on loopback. Its items and token estimates are labeled separately, never exported as captured requests. If no log matches, the trace shows the available CLI events. Send a new message after restoring capture to verify the actual wire input.
 
 > **Before sharing a trace:** Requests can contain source code, prompts, files, images, tool output and metadata. Keep the viewer on loopback, inspect exports before sharing and keep `.codex-viewer/` out of version control. Use `--no-persist-capture` to disable proxy checkpoints.
 

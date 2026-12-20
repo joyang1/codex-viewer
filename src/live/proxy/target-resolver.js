@@ -88,7 +88,7 @@ function normalizeCommandToken(token) {
  * @param {string} baseUrl
  * @returns {string}
  */
-export function injectCodexBaseUrl(command, baseUrl, { inferenceOnly = false, codexBin = 'codex' } = {}) {
+export function injectCodexBaseUrl(command, baseUrl, { inferenceOnly = false, codexBin = 'codex', key = 'openai_base_url' } = {}) {
   const source = String(command || '');
   const trimmed = source.trim();
   if (!trimmed || !baseUrl) {
@@ -121,8 +121,8 @@ export function injectCodexBaseUrl(command, baseUrl, { inferenceOnly = false, co
   const tokens = (rest.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) || []).map(normalizeCommandToken);
   const hasConfig = (key) => tokens.some((token, index) =>
     ((token === '-c' || token === '--config') && tokens[index + 1]?.startsWith(`${key}=`)) || token.startsWith(`--config=${key}=`));
-  if (!hasConfig('openai_base_url')) {
-    configs.push(`-c openai_base_url='"${baseUrl}"'`);
+  if (!hasConfig(key) && !hasConfig('openai_base_url')) {
+    configs.push(`-c ${key}='"${baseUrl}"'`);
   }
   if (!inferenceOnly && !hasConfig('chatgpt_base_url')) {
     configs.push(`-c chatgpt_base_url='"${baseUrl}"'`);

@@ -10,6 +10,27 @@ export function assistantMessageText(item) {
     .join('');
 }
 
+// CLI events can have just the original payload (e.g. restored captures).
+// Never use a tool's text/output or a reasoning item as a chat answer.
+export function cliAnswer(events, runId) {
+  let answer = '';
+  let final = '';
+  for (const event of events) {
+    if (event.runId !== runId || event.stream === 'stderr') continue;
+    const item = event.payload?.item ?? event.item;
+    if (event.type === 'turn.completed' && typeof event.payload?.last_agent_message === 'string') {
+      final = event.payload.last_agent_message.trim() || final;
+    }
+    if (event.type !== 'item.completed' || !item || item.phase === 'commentary') continue;
+    const text = item.type === 'agent_message' && typeof item.text === 'string' ? item.text
+      : item.role === 'assistant' ? assistantMessageText(item) : '';
+    if (!text.trim()) continue;
+    answer = text.trim();
+    if (item.phase === 'final_answer') final = answer;
+  }
+  return final || answer;
+}
+
 // Only captured assistant text is retained. Opaque reasoning and tool output are not prose.
 export function capturedAssistantText(events, runId) {
   return capturedAssistantMessages(events, runId).join('\n\n').trim();

@@ -1,7 +1,7 @@
 {
   "name": "@tommyyang94/codex-viewer",
   "private": false,
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "Web UI and realtime protocol inspector for Codex CLI with direct proxy capture.",
   "type": "module",
   "main": "src/index.js",
@@ -63,6 +63,7 @@
     "https-proxy-agent": "^9.0.0",
     "markdown-it": "15.1.1",
     "node-pty": "^1.1.0",
+    "smol-toml": "1.9.1",
     "ws": "^8.20.0"
   }
 }
