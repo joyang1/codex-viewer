@@ -1,11 +1,24 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { conversationTraceEvents } from '../public/conversation-trace.js';
+import { contextSelectionId, conversationTraceEvents } from '../public/conversation-trace.js';
 
 const a = '01234567-89ab-cdef-0123-456789abcdef';
 const b = '11234567-89ab-cdef-0123-456789abcdef';
 const req = (id, runId, thread, socket = id) => ({ id, runId, type: 'model.request', payload: { transport_request_id: socket, request_body: { client_metadata: { thread_id: thread } } } });
 const ids = events => events.map(event => event.id);
+
+test('late events cannot move live context back across runs or override a pin', () => {
+  const late = { id: 'late', runId: 1, type: 'model.response.completed', payload: { thread_id: a } };
+  const events = [req('old', 1, a), req('current', 2, a), late];
+  assert.equal(contextSelectionId(events, 'late', true), 'current');
+  assert.equal(contextSelectionId(events, 'late', false, 2), 'late');
+  assert.equal(contextSelectionId(events, 'old', false, 2), 'old');
+  assert.equal(contextSelectionId([events[0], req('foreign', 2, b), late], 'late', true), 'old');
+  const untagged = { id: 'usage', runId: 1, type: 'native.context' };
+  assert.equal(contextSelectionId([...events, untagged], 'usage', true, 2), 'current');
+  const bad = { id: 'bad', runId: 2, type: 'network.request', body_truncated: true };
+  assert.equal(contextSelectionId([...events, bad, untagged], 'usage', true, 2), 'bad');
+});
 
 test('new conversations stay empty without deleting retained events', () => {
   const events = [req('a', 1, a), req('b', 2, b)];

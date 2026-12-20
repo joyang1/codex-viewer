@@ -396,6 +396,9 @@ for (const configured of [false, true]) test(
       const inspected = inspectRequestContext(snapshot.events, captured.at(-1).id);
       assert.equal(inspected.reply, reply);
       assert.equal(inspected.replySource, i === 1 ? 'model' : 'cli');
+      const replyRow = page.locator('.cx-sequence > li:last-child .cx-reply');
+      assert.equal(await replyRow.count(), 1);
+      assert.equal((await replyRow.locator('summary').innerText()).includes('CLI'), i === 2);
       assert.equal(await page.locator('.cx-reply h2').textContent(), '阅读结果');
       assert.equal(await page.locator('.cx-reply blockquote strong').textContent(), '摘要');
       assert.equal(await page.locator('.cx-reply img').count(), 0);

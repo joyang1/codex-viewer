@@ -708,6 +708,146 @@ test('context browser: streaming contrast, native request navigation and live fo
       await page.locator('.cx-scope [data-context-scope="linked"]').click();
       assert.deepEqual(errors, []);
     });
+    await suite.test('issue 17: show registry changes before the reply, then append the reply outside the input count', async () => {
+      const first = req('order-first', [
+        { type: 'additional_tools', role: 'developer', tools: [] },
+        { role: 'developer', content: 'Project instructions' },
+        { role: 'developer', content: '<tools>Deferred tool namespaces:\n- docs: Read\n</tools>' },
+        { role: 'developer', content: '<multi_agent_role>Reviewer</multi_agent_role>' },
+        { role: 'developer', content: '<multi_agent_mode>Default</multi_agent_mode>' },
+        { role: 'user', content: 'Project context' },
+        { role: 'user', content: 'Check the build' },
+        { type: 'configuration_update' }
+      ]);
+      const actions = [
+        { type: 'message', role: 'assistant', phase: 'commentary', content: 'Checking the build now.' },
+        { type: 'custom_tool_call', name: 'exec', call_id: 'build', input: 'build status' }
+      ];
+      const names = Array.from({ length: 9 }, (_, i) => '- service_' + i + ': Read').join('\n');
+      const delta = [
+        { type: 'custom_tool_call_output', call_id: 'build', output: 'ok' },
+        { type: 'message', role: 'developer', content: [{ type: 'input_text', text: '<tools>Added deferred tool namespaces:\n' + names + '\n</tools>' }] }
+      ];
+      const next = req('order-next', delta, { previous_response_id: 'order-parent' });
+      const wire = item => ({ id: item.payload.source_event_id, runId: 42, request_id: 'fixture-socket',
+        type: 'network.ws.frame', category: 'network', body_json: item.payload.request_body });
+      const itemDone = response_id => (item, index) => ({
+        id: response_id + '-item-' + index, runId: 42, type: 'model.response.item', category: 'response',
+        payload: { transport_request_id: 'fixture-socket', response_id, output_source: 'output_item.done', item }
+      });
+      await deliver({ type: 'snapshot', runId: 42, status: { state: 'running', cwd },
+        events: [wire(first), first, ...actions.map(itemDone('order-parent')), done('order-parent', actions)] });
+      await page.locator('#followEvents').check();
+      await page.locator('.cx-scope [data-context-scope="linked"]').click();
+      await emit(wire(next));
+      await emit(next);
+      const rows = page.locator('.cx-sequence > li');
+      await rows.nth(11).waitFor({ timeout: 4000 });
+      assert.equal(await rows.count(), 12);
+      assert.match(await rows.nth(8).innerText(), /进度说明/);
+      assert.match(await rows.nth(10).innerText(), /custom_tool_call_output/);
+      assert.match(await rows.nth(11).innerText(), /注册 · 9 个命名空间/);
+      assert.match(await rows.nth(11).innerText(), /工具注册表 · input\[1\]/);
+      assert.equal(await page.locator('.cx-reply').count(), 0);
+      const before = await copy();
+      assert.deepEqual(before.context.input, [...first.payload.request_body.input, ...actions, ...delta]);
+      const final = { type: 'message', role: 'assistant', phase: 'final_answer', content: 'Build **passed**.' };
+      await emit(done('order-response', [final]));
+      const reply = page.locator('.cx-sequence > li:last-child .cx-reply');
+      await reply.waitFor({ timeout: 4000 });
+      assert.equal(await rows.count(), 13);
+      assert.equal(await page.locator('.cx-input-map button').count(), 12);
+      assert.equal(await page.locator('.cx-reply').count(), 1);
+      assert.equal(await reply.locator('strong').innerText(), 'passed');
+      assert.equal(await reply.locator('.cx-role').innerText(), 'assistant');
+      assert.deepEqual((await copy()).context.input, before.context.input);
+      await reply.locator('summary').click();
+      await page.locator('[data-jump-reply]').click();
+      assert.ok(await reply.locator('strong').isVisible());
+      assert.equal(await page.evaluate(() => document.activeElement.matches('.cx-reply > summary')), true);
+      if (process.env.UI_SCREENSHOT_DIR) await page.screenshot({ path: `${process.env.UI_SCREENSHOT_DIR}/registry-reply.png` });
+      await page.locator('#languageToggle').click();
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.locator('[data-jump-reply]').click();
+      assert.match(await rows.nth(8).innerText(), /Progress update/);
+      assert.match(await rows.nth(11).innerText(), /Tool Registry · input\[1\]/);
+      assert.match(await reply.innerText(), /Model reply/);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+      if (process.env.UI_SCREENSHOT_DIR) await page.screenshot({ path: `${process.env.UI_SCREENSHOT_DIR}/registry-reply-mobile.png` });
+      await page.setViewportSize({ width: 1360, height: 960 });
+      await page.locator('#languageToggle').click();
+      await page.locator('.cx-scope [data-context-scope="sent"]').click();
+      assert.equal(await rows.count(), 2);
+      assert.equal(await page.locator('.cx-reader').evaluate(el => el.scrollTop), 0);
+      assert.deepEqual(await copy(), next.payload.request_body);
+      await page.locator('.cx-scope [data-context-scope="linked"]').click();
+      // A full resend can put another registry change after the previous final
+      // answer. Keep its position rather than grouping all notices together.
+      const later = req('order-later', [...before.context.input, final,
+        { role: 'developer', content: '<tools>Removed deferred tool namespaces:\n- service_1\n</tools>' },
+        { role: 'user', content: 'Check again' },
+        { type: 'configuration_update' }
+      ]);
+      await emit(wire(later));
+      await emit(later);
+      await rows.nth(14).waitFor({ timeout: 4000 });
+      assert.match(await rows.nth(12).innerText(), /最终回答/);
+      assert.match(await rows.nth(13).innerText(), /移除 · service_1/);
+      assert.match(await rows.nth(14).innerText(), /Check again/);
+      assert.equal(await page.locator('.cx-reply').count(), 0);
+      assert.deepEqual((await copy()).context.input, later.payload.request_body.input);
+      const followup = [actions[0], { ...actions[1], call_id: 'retry' }];
+      const results = [{ ...delta[0], call_id: 'retry' }, delta[1]];
+      const last = req('order-last', results, { previous_response_id: 'later-response' });
+      for (const event of followup.map(itemDone('later-response'))) await emit(event);
+      await emit(done('later-response', followup));
+      await emit(wire(last));
+      await emit(last);
+      await rows.nth(19).waitFor({ timeout: 4000 });
+      assert.equal(await rows.count(), 20);
+      assert.match(await rows.nth(16).innerText(), /进度说明/);
+      assert.match(await rows.nth(19).innerText(), /工具注册表 · input\[1\]/);
+      const continued = await copy();
+      assert.deepEqual(continued.context.input, [...later.payload.request_body.input, ...followup, ...results]);
+      assert.deepEqual(continued.provenance.input_sources.slice(-4).map(s => s.origin), ['response', 'response', 'sent', 'sent']);
+      await deliver({ type: 'status', status: { state: 'exited', cwd, exitCode: 0 } });
+      assert.deepEqual(errors, []);
+    });
+    await suite.test('follow stays on the new request when an older completion arrives last in the batch', async () => {
+      const older = { ...req('old-request', ['old']), runId: 41 };
+      const current = req('new-request', [{ role: 'developer', content: [
+        { type: 'input_text', text: '<tools>Added deferred tool namespaces:\n- demo: Read\n</tools>' },
+        { type: 'input_text', text: '<tools>Removed deferred tool namespaces:\n- demo\n</tools>' }
+      ] }]);
+      const late = { ...done('late', []), runId: 41 };
+      late.payload.thread_id = metadata.thread_id;
+      await page.locator('#traceSessionScope').selectOption('all');
+      await deliver({ type: 'snapshot', runId: 42, status: { state: 'running', cwd }, events: [older] });
+      await page.locator('#followEvents').check();
+      await page.evaluate(events => {
+        for (const event of events) window.testSocket.deliver({ type: 'codex.event', event });
+      }, [current, late]);
+      const active = page.locator('.cx-call[aria-pressed="true"]');
+      const registry = page.locator('.cx-sequence .cx-registry-blocks small');
+      await registry.first().waitFor({ timeout: 4000 });
+      assert.equal(await active.getAttribute('data-context-request'), current.id);
+      assert.deepEqual(await registry.allTextContents(), ['工具注册表 · input[0].content[0]', '工具注册表 · input[0].content[1]']);
+      assert.equal(await page.locator('.cx-reply').count(), 0);
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.locator('#languageToggle').click();
+      assert.deepEqual(await registry.allTextContents(), ['Tool Registry · input[0].content[0]', 'Tool Registry · input[0].content[1]']);
+      assert.ok(await registry.evaluateAll(nodes => nodes.every(el => el.scrollWidth <= el.clientWidth)));
+      await page.setViewportSize({ width: 1360, height: 960 });
+      await page.locator('#languageToggle').click();
+      await page.locator('.cx-call[data-context-request="old-request"]').click();
+      await emit(done('new-response', [{ type: 'message', role: 'assistant', content: 'answer' }]));
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      assert.equal(await active.getAttribute('data-context-request'), older.id);
+      await page.locator('#followEvents').check();
+      await page.locator('#traceSessionScope').selectOption('conversation');
+      await deliver({ type: 'status', status: { state: 'exited', cwd, exitCode: 0 } });
+      assert.deepEqual(errors, []);
+    });
     await suite.test('private capture replay: every PDF inference export matches the independently audited input', {
       skip: !process.env.CONTEXT_CAPTURE_FILE || !process.env.CONTEXT_AUDIT_FILE
     }, async () => {

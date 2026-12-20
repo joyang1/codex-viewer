@@ -187,6 +187,9 @@ const lineageMessages = new Map([
   ['响应解码失败，无法确认续接输入', 'Response decoding failed; continuation input is unverified'],
   ['响应捕获已截断，无法确认续接输入', 'Response capture was truncated; continuation input is unverified'],
   ['重复 response_id，引用关系不确定', 'Duplicate response_id; reference is ambiguous'],
+  ['同一输出项 ID 对应不同内容', 'Conflicting content for the same output item ID'],
+  ['最终响应含重复的输出项 ID', 'Duplicate output item ID in the final response'],
+  ['流式输出项 ID 与最终响应不一致', 'Streamed output item IDs disagree with the final response'],
   ['同一传输的响应 ID 不一致，无法确认响应归属', 'Conflicting response IDs on the same transport'],
   ['流式完成项缺失；最终响应仅供审计，不能作为已验证的原生续接输入', 'Missing streamed items; the final response is audit evidence only, not verified continuation input'],
   ['前序响应没有保留输出项，历史可能不完整', 'Previous output items were not retained; history may be incomplete']
@@ -247,7 +250,8 @@ function renderHarnessEvidence(context) {
 // Input categories are display hints, not extra messages or token estimates.
 function inputKind({ value, parts }) {
   if (value?.type === 'additional_tools' || /_call(?:_output)?$/.test(value?.type) || value?.role === 'tool') return 'tools';
-  if (parts.length === 1 && ['registry', 'permissions', 'agents'].includes(parts[0].group)) return parts[0].group;
+  if (parts.length && parts.every(part => part.group === 'registry')) return 'registry';
+  if (parts.length === 1 && ['permissions', 'agents'].includes(parts[0].group)) return parts[0].group;
   if (['developer', 'system'].includes(value?.role)) return 'system';
   if (['user', 'assistant'].includes(value?.role) || typeof value === 'string') return 'message';
   return 'other';
@@ -274,20 +278,35 @@ function renderInputMap(nodes) {
     <div class="cx-input-legend">${legend}<small>${ui('每格一项，点击查看原文', 'One block per item. Select to inspect.')}</small></div>`;
 }
 
+function inputSummary(node, role) {
+  if (node.parts.some(part => part.group === 'registry')) {
+    const blocks = node.parts.map(part => {
+      const path = part.group === 'registry'
+        ? `<small>${ui('工具注册表', 'Tool Registry')} · ${escape(part.source)}</small>` : '';
+      return `<span>${escape(part.title)}${path}</span>`;
+    });
+    return `<span class="cx-sequence-title cx-registry-blocks">${blocks.join('')}</span>`;
+  }
+  const phase = node.role === 'assistant' && node.value.phase;
+  const title = phase === 'commentary' ? ui('进度说明', 'Progress update')
+    : phase === 'final_answer' ? ui('最终回答', 'Final answer') : node.title;
+  const preview = readableContextText(node.value).replace(/\s+/g, ' ').trim().slice(0, 100);
+  const showTitle = title !== role || !preview;
+  return `<span class="cx-sequence-title">${escape(showTitle ? title : preview)}${showTitle && preview ? `<small>${escape(preview)}</small>` : ''}</span>`;
+}
+
 function renderInputRow(node, context) {
   const kind = inputKind(node);
   const role = node.value?.type === 'additional_tools' ? ui('工具定义', 'Definitions') : kind === 'tools' && !node.value?.role
     ? (/_output$/.test(node.role) ? ui('工具回传', 'Result') : ui('工具调用', 'Call'))
     : node.role;
-  const preview = node.parts.some(part => part.action) ? '' : readableContextText(node.value).replace(/\s+/g, ' ').trim().slice(0, 100);
-  const showTitle = node.title !== role || !preview;
   const source = context.scope === 'linked'
     ? { sent: ui('本次发送', 'Sent this time'), history: ui('历史输入', 'Prior input'), response: ui('历史输出', 'Prior output') }[node.origin]
     : context.previous ? node.unchanged ? ui('未变', 'Unchanged') : ui('变化区段', 'Changed section') : '';
   return `<li data-kind="${kind}"><button type="button" data-context-node="${node.id}">
     <span class="cx-order">${String(node.index + 1).padStart(2, '0')}</span>
     <span class="cx-role" title="${escape(node.role)}">${escape(role)}</span>
-    <span class="cx-sequence-title">${escape(showTitle ? node.title : preview)}${showTitle && preview ? `<small>${escape(preview)}</small>` : ''}</span>
+    ${inputSummary(node, role)}
     <span class="cx-sequence-state">${escape(source)}</span>
   </button></li>`;
 }
@@ -296,11 +315,18 @@ function renderReply(context, renderMarkdown) {
   if (!context.reply) return '';
   const label = context.replySource === 'model' ? ui('本次模型回复', 'Model reply') : ui('本轮最终回复 · CLI', 'Turn reply · CLI');
   const text = renderMarkdown ? renderMarkdown(context.reply) : `<pre>${escape(context.reply)}</pre>`;
-  return `<details class="cx-reply" open><summary>assistant · ${label}<small>${ui('不计入本次输入', 'Not part of this input')}</small></summary><div class="conversation-bubble-text" tabindex="0">${text}</div></details>`;
+  return `<details class="cx-reply" data-kind="message" open>
+    <summary><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 4 4 4-4 4"/></svg>
+      <span class="cx-role">assistant</span><span class="cx-sequence-title">${label}</span>
+      <span class="cx-sequence-state">${ui('输出 · 不计入本次输入', 'Output · not part of this input')}</span></summary>
+    <div class="conversation-bubble-text" tabindex="0">${text}</div>
+  </details>`;
 }
 
 function renderOverview(context, nodes, renderMarkdown) {
   const inputNodes = nodes.filter((node) => node.group === 'input');
+  const reply = renderReply(context, renderMarkdown);
+  const linked = context.scope === 'linked';
   const parts = [
     { label: 'instructions', value: context.body.instructions, target: 'system' },
     { label: context.inputKey, value: context.body[context.inputKey], target: 'input' },
@@ -326,17 +352,20 @@ function renderOverview(context, nodes, renderMarkdown) {
     <button type="button" data-context-part="body">${ui('原始请求', 'Raw request')}</button></div>
     <div class="cx-overview-counts">${['system', 'skills', 'tools', 'input'].map(layer).join('')}
       ${extra.length ? `<div class="cx-policy-links">${extra.map(layer).join('')}</div>` : ''}</div>
-    ${renderReply(context, renderMarkdown)}
     <details class="cx-method"><summary>${ui('关联来源与传输结构', 'Linked sources and wire structure')} · ${context.chain.ancestry.length} ${ui('次请求', 'requests')}</summary>
       <div class="cx-lineage">${context.chain.ancestry.map((record) => `<button type="button" data-context-request="${escape(record.event.id)}">${ui('网络请求', 'Wire request')} ${context.requests.findIndex((entry) => entry.id === record.event.id) + 1}${record === context.chain.current ? ui(' · 当前', ' · Current') : ui(' + 输出', ' + Output')}</button>`).join('<span aria-hidden="true"> → </span>')}</div>
       <p class="cx-scope-note">${context.scope === 'linked' ? ui('按原生输入顺序还原截至这次调用的上下文，包含历史消息、工具调用和结果，不包含这次调用之后的内容。全量重发作为新基线；压缩前的原始请求仍可在“会话请求历史”追溯。', 'Context in native input order before this call, including prior messages, tool calls and results, never later input. Full resends establish a new baseline; pre-compaction requests remain in Session request history.') : ui(`仅展示实际发送的 ${context.sentInput.length} 个输入项；续接时不包含未重发的历史。`, `Only the ${context.sentInput.length} input items actually sent are shown; continuation history not resent is excluded.`)}</p>
       <div class="cx-harness-entry"><span>${ui('一次模型请求不是整个 Agent Turn', 'One model request is not the entire agent Turn')}</span><button type="button" data-context-node="harness">${ui('查看原生会话与执行链路', 'Inspect native session and execution trace')}</button></div>
       <section class="cx-composition"><div class="cx-section-title"><h4>${ui('传输结构', 'Wire structure')}</h4><span>${ui('字段序列化字符 · 非 token', 'Serialized field characters, not tokens')}</span></div><div class="cx-size-bar">${parts.map((part) => `<button type="button" data-context-group="${part.target}" style="flex-grow:${part.length / (total || 1)}" title="${escape(part.label)} · ${number(part.length)} ${ui('字符', 'chars')}"><span>${escape(part.label)}</span></button>`).join('')}</div><div class="cx-size-legend">${parts.map((part) => `<span>${escape(part.label)} <b>${number(part.length)}</b></span>`).join('') || `<span>${ui('没有内联上下文字段', 'No inline context fields')}</span>`}</div></section>
     </details>
-    <section><div class="cx-section-title"><h4>${context.scope === 'linked' ? ui('上下文装配链', 'Context assembly chain') : ui('输入装配顺序', 'Input assembly order')}</h4><span>${context.scope === 'linked' ? ui('历史输入 → 历史输出 → 当前增量', 'Prior input → prior output → current delta') : context.previous ? ui(`${context.commonPrefix} 项前缀未变`, `${context.commonPrefix} unchanged prefix items`) : ui('首个保留请求', 'First retained request')}</span></div>
+    <section><div class="cx-section-title"><h4>${linked ? ui('上下文装配链', 'Context assembly chain') : ui('输入装配顺序', 'Input assembly order')}</h4>
+      ${reply ? `<button type="button" data-jump-reply>${ui('跳到回复', 'Jump to reply')} <span aria-hidden="true">↓</span></button>`
+        : `<span>${linked ? ui('历史输入 → 历史输出 → 当前增量', 'Prior input → prior output → current delta') : context.previous ? ui(`${context.commonPrefix} 项前缀未变`, `${context.commonPrefix} unchanged prefix items`) : ui('首个保留请求', 'First retained request')}</span>`}</div>
     ${renderInputMap(inputNodes)}
     ${context.body.instructions != null ? `<div class="cx-sequence-caption">${ui('instructions 为独立顶层字段，不属于下方 input 序列。', 'instructions is a separate top-level field, not part of the input sequence below.')}</div>` : ''}
-    <ol class="cx-sequence">${inputNodes.map(node => renderInputRow(node, context)).join('') || `<li class="cx-empty-inline">${ui('没有内联输入；可能是预热请求或使用了服务端引用。', 'No inline input; this may be a prewarm request or use a server-side reference.')}</li>`}</ol></section>
+    <ol class="cx-sequence">${inputNodes.map(node => renderInputRow(node, context)).join('') || `<li class="cx-empty-inline">${ui('没有内联输入；可能是预热请求或使用了服务端引用。', 'No inline input; this may be a prewarm request or use a server-side reference.')}</li>`}
+      ${linked && reply ? `<li data-origin="current-output">${reply}</li>` : ''}</ol>
+    ${linked ? '' : reply}</section>
     <section class="cx-delta"><div class="cx-section-title"><h4>${ui('相邻请求变化', 'Changes between adjacent requests')}</h4><button type="button" data-context-group="changes">${ui('查看差异', 'View differences')}</button></div><p>${context.previous ? ui(`${context.changes.length} 个顶层字段变化；${context.commonPrefix} 个输入项前缀相同。变化区段不等于全部新增。`, `${context.changes.length} top-level fields changed; ${context.commonPrefix} input prefix items match. Changed sections are not necessarily all new.`) : ui('当前保留记录中没有上一请求，无法比较。', 'No previous request is retained for comparison.')}</p></section>`;
 }
 

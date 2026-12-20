@@ -26,14 +26,14 @@ Open [127.0.0.1:3789](http://127.0.0.1:3789). Already using Codex in a terminal?
 
 *One turn, two generation requests and one connection prewarm. All screenshots use synthetic data.*
 
-## What's new in 0.1.6
+## What's new in 0.1.7
 
-- **Capture configured endpoints.** Supported custom base URLs and named providers now go through the local proxy without losing the upstream path.
-- **Read the answer alongside the request.** Context overview renders the assistant reply in Markdown and identifies whether it came from the model response or the CLI. The original input stays unchanged.
-- **Follow a tool result to the right turn.** Opening a tool trace pins that run, even after a newer turn has finished.
-- **Diagnose missing requests.** If the proxy missed a request, Viewer distinguishes CLI events from matching local Codex session records. Token estimates based on those records are labeled separately.
+- **Read a turn in order.** Progress updates and final answers have distinct labels. Each Tool Registry change shows its source, even when several changes share a developer message. The current reply appears last. [Issue #17](https://github.com/joyang1/codex-viewer/issues/17)
+- **Follow the current request.** A late response from an earlier run no longer pulls the inspector away from the current request. You can still pin an earlier call.
+- **Recover streamed replies.** When a response ends with text fragments but no complete final message, Viewer can display the answer separately from earlier progress updates.
+- **Check the history behind an input.** Viewer uses a confirmed CLI thread to resolve missing thread IDs within a run. Repeated stream items with the same ID count once. Conflicting evidence stops history linking instead of silently changing the input.
 
-Upgrading? Stop the previous viewer, run `npx @tommyyang94/codex-viewer@0.1.6 --port 3789`, then reload the tab. Check for **v0.1.6** under **Codex Viewer** before sending a new message.
+Upgrading? Stop the previous viewer, run `npx @tommyyang94/codex-viewer@0.1.7 --port 3789`, then reload the tab. Check for **v0.1.7** under **Codex Viewer** before sending a new message.
 
 ## Quick start
 
@@ -67,7 +67,7 @@ Choose how you want to run Codex:
 
 Viewer overrides the inference address for the launched process only. It forwards to your configured `openai_base_url` or named provider's HTTP(S) `base_url`, preserving its path. It does not change `chatgpt_base_url`, edit your configuration or attach to an existing desktop session. Addresses with embedded credentials, query strings or fragments are left alone.
 
-**Only seeing the user message?** The current answer is an output, not part of the input. Open **Context overview** to see the reply separately. A CLI final answer is labeled as such and is never added to the raw request or its token count.
+**Where is the reply?** In **Session context**, select **Jump to reply** to reach the last row. This unnumbered output is not part of the request or its input token count. The row identifies replies sourced from the CLI.
 
 If **Raw events** shows `session.request` but no `model.request`, check the running version under **Codex Viewer** and the proxy indicator. For a completed workspace turn, opening the trace or usage panel can read a matching local Codex session log on loopback. Its items and token estimates are labeled separately, never exported as captured requests. If no log matches, the trace shows the available CLI events. Send a new message after restoring capture to verify the actual wire input.
 
@@ -88,6 +88,8 @@ In the example above, the first generation request contains two developer messag
 Each numbered block opens one original input item, not a percentage of the token budget. The directory separates **System Prompt** (base and other instructions), **Skills**, **Permissions** (sandbox and approvals), and **Agent Harness** (roles and collaboration modes). Several sections can come from one developer message. The input sequence and JSON keep that message intact.
 
 **Tool Registry** shows the initial deferred tool catalog and later namespace changes in input order. Registering, removing and re-registering one namespace produces three distinct events. **Tools** lists schemas and `additional_tools`; **Tool calls / results** shows executions. A declaration alone does not establish current availability or execution.
+
+An `assistant` row marked **Progress update** is not a final answer. If Codex sends a tool result followed by a registry update, both appear in that order before the current reply. The registry row shows the original input path, such as `input[1]`.
 
 ![Tool Registry showing a namespace being registered, removed and registered again](https://raw.githubusercontent.com/joyang1/codex-viewer/main/docs/screenshots/registry-en.png)
 

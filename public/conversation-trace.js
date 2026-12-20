@@ -99,11 +99,20 @@ export function sameRunPreview(events, selectedId) {
 
 // The raw timeline follows individual frames. The inspector follows requests:
 // a token_count, unrelated response or trailing CLI status is not a new input.
-export function contextSelectionId(events, selectedId, follow) {
+export function contextSelectionId(events, selectedId, follow, currentRunId) {
   if (!follow) return selectedId;
   const selected = events.findLast(event => event.id === selectedId);
   if (!selected || selected.type === 'model.request') return selectedId;
   if (!(selected.runId > 0)) return selectedId;
+  // A previous run can finish after the next request reached the proxy.
+  // Follow request boundaries, not the arrival order of response/status frames.
+  const latest = events.findLast(event => event.type === 'model.request' ||
+    event.type === 'session.request' || unreadableInput(event));
+  if (latest?.runId > 0 && latest.runId !== selected.runId) {
+    const thread = identity(selected);
+    const sameThread = thread && thread === identity(latest);
+    if (sameThread || (latest.runId === currentRunId && (!thread || !identity(latest)))) return latest.id;
+  }
   const run = runTraceEvents(events, selected);
   for (let i = run.length - 1; i >= 0; i--) {
     const event = run[i];

@@ -64,6 +64,69 @@ test('native streaming input uses done-item arrival order, not terminal output o
   assert.deepEqual(values(events, 'q2'), [user, b, a, 'next']);
 });
 
+test('CLI-confirmed mixed thread metadata resolves only within the same run', () => {
+  const thread = { id: 'start', type: 'thread.started', stream: 'stdout', runId: 1, payload: { thread_id: 't' } };
+  const metadata = { client_metadata: { thread_id: 't' } };
+  for (const labelledFirst of [true, false]) {
+    const first = req('first', labelledFirst ? metadata : {});
+    const second = req('second', { ...(!labelledFirst ? metadata : {}), previous_response_id: 'r', input: ['new'] });
+    const prior = done('r', [a]);
+    const events = [thread, first, prior, second];
+    assert.deepEqual(values(events, 'second'), [user, a, 'new']);
+    assert.deepEqual(values(events.slice(1), 'second'), ['new']);
+    assert.deepEqual(values([thread, first, prior, { ...second, runId: 2 }, { ...thread, id: 'start2', runId: 2 }], 'second'), ['new']);
+    assert.deepEqual(values(events.map(e => ({ ...e, runId: 0 })), 'second'), ['new']);
+    assert.deepEqual(values([...events, { ...thread, id: 'other', payload: { thread_id: 'other' } }], 'second'), ['new']);
+    prior.payload.thread_id = 't';
+    assert.deepEqual(values(events, 'second'), [user, a, 'new']);
+  }
+});
+
+test('replayed item IDs count once and a conflicting terminal cannot silently replace a missing item', () => {
+  const first = req('first', { stream: true });
+  const second = req('second', { previous_response_id: 'r', input: ['new'] });
+  const repeated = [first, item('original', a), item('replay', { ...a })];
+  assert.deepEqual(values([...repeated, done('r', [a]), second], 'second'), [user, a, 'new']);
+  for (const stream of [
+    [...repeated, done('r', [a, b])],
+    [first, item('original', a), item('conflict', { ...a, content: 'changed' }), done('r', [a])],
+    [first, item('original', a), done('r', [b])],
+    [first, item('original', a), item('second', b), done('r', [a, a])]
+  ]) {
+    const chain = buildContextChain([...stream, second], 'second');
+    assert.deepEqual(chain.linked.map(entry => entry.value), ['new']);
+    assert.ok(chain.issues.length);
+  }
+  const anonymous = { type: 'message', role: 'assistant', content: 'same' };
+  assert.deepEqual(values([first, item('1', anonymous), item('2', anonymous), done('r', [anonymous, anonymous]), second], 'second'),
+    [user, anonymous, anonymous, 'new']);
+});
+
+test('text-only final output after commentary is displayed but never turned into a continuation item', () => {
+  const fragment = (id, index, text, item_id) => ({ id, runId: 1, type: 'model.response.message',
+    payload: { transport_request_id: 'ws', output_source: 'output_text.done', output_index: index, item_id, text } });
+  const progress = { ...a, phase: 'commentary' };
+  const events = [req('q', { stream: true }), fragment('comment', 0, 'A', 'a'),
+    item('progress', progress, { output_index: 0 }), fragment('final', 1, 'Final only', 'b'), done('r', [])];
+  const view = inspectRequestContext(events, 'q', { scope: 'linked' });
+  assert.equal(view.reply, 'Final only');
+  assert.equal(view.replySource, 'model');
+  assert.deepEqual(view.chain.current.output, [progress]);
+  assert.deepEqual(view.input, [user]);
+  assert.equal(inspectRequestContext(events.filter(e => e.id !== 'final'), 'q').reply, '');
+  assert.equal(inspectRequestContext(events.slice(0, -1), 'q').reply, '');
+  const byIndex = events.map(e => ({ ...e, payload: { ...e.payload, item_id: null } }));
+  assert.equal(inspectRequestContext(byIndex, 'q').reply, 'Final only');
+});
+
+test('CLI fallback does not cross a new turn or an explicit turn mismatch', () => {
+  const first = req('q', { client_metadata: { turn_id: 'one' } });
+  const final = { type: 'item.completed', runId: 1, payload: { item: { type: 'agent_message', phase: 'final_answer', text: 'answer' } } };
+  assert.equal(inspectRequestContext([first, final], 'q').reply, 'answer');
+  assert.equal(inspectRequestContext([first, { ...final, turn_id: 'two' }], 'q').reply, '');
+  assert.equal(inspectRequestContext([first, { runId: 1, type: 'turn.started' }, final], 'q').reply, '');
+});
+
 test('anonymous done items are not duplicated by the terminal snapshot', () => {
   const anonymous = { type: 'reasoning', encrypted_content: 'opaque' };
   const events = [req('q1', { stream: true }), item('anonymous', anonymous), done('r1', [anonymous]),

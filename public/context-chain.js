@@ -23,9 +23,13 @@ export function requestScope(events, threadId, runId) {
   };
 }
 
-export function matchesRequest(request, event) {
+function resolvedThread(event, threads) {
+  return requestSessionId(event) || threads?.get(event?.runId);
+}
+
+export function matchesRequest(request, event, threads) {
   const thread = requestSessionId(event);
-  if (thread && thread !== requestSessionId(request)) return false;
+  if (thread && thread !== resolvedThread(request, threads)) return false;
   if (isSetup(event) && !isSetup(request)) return false;
   if (event.payload?.phase === 'generation' && isSetup(request)) return false;
   const connection = event.payload?.connection_id || event.connection_id;
@@ -55,13 +59,42 @@ export function nativeRunThreads(events) {
 
 export function sameContextSession(left, right, threads) {
   if (left === right) return true;
-  const a = requestSessionId(left) || threads?.get(left?.runId);
-  const b = requestSessionId(right) || threads?.get(right?.runId);
+  const a = resolvedThread(left, threads);
+  const b = resolvedThread(right, threads);
   if (a || b) return Boolean(a && b && a === b);
   if (left?.runId !== right?.runId) return false;
   if (left?.runId) return true;
   const socket = event => event?.payload?.connection_id || event?.connection_id || event?.payload?.transport_request_id || event?.request_id;
   return Boolean(socket(left) && socket(left) === socket(right));
+}
+
+function appendOutput(record, event, item) {
+  if (record.outputSources.some(entry => entry.eventId === event.id)) return;
+  const payload = event.payload;
+  const id = item.id || payload.item_id;
+  if (id) {
+    const previous = record.itemsById.get(id);
+    if (previous) {
+      if (JSON.stringify(previous) !== JSON.stringify(item)) record.issues.push('同一输出项 ID 对应不同内容');
+      return;
+    }
+    record.itemsById.set(id, item);
+  }
+  record.output.push(item);
+  record.outputSources.push({ eventId: event.id, sourceEventId: payload.source_event_id || event.id,
+    source: payload.output_source || 'output_item.done' });
+}
+
+// A terminal snapshot can confirm item identity, but must never reorder the
+// streamed items or substitute for a missing output_item.done.
+function checkTerminalIds(record, terminal) {
+  const ids = terminal.map(item => item?.id).filter(Boolean);
+  const unique = new Set(ids);
+  if (unique.size !== ids.length) {
+    record.issues.push('最终响应含重复的输出项 ID');
+  } else if (record.itemsById.size === record.output.length && ids.some(id => !record.itemsById.has(id))) {
+    record.issues.push('流式输出项 ID 与最终响应不一致');
+  }
 }
 
 export function buildContextChain(events, selectedId, threads = nativeRunThreads(events)) {
@@ -71,7 +104,7 @@ export function buildContextChain(events, selectedId, threads = nativeRunThreads
   const active = new Map();
   const responses = new Map();
   const responseOwners = new Map();
-  const responseKey = (record, id) => JSON.stringify([requestSessionId(record.event) || record.event.runId, id]);
+  const responseKey = (record, id) => JSON.stringify([resolvedThread(record.event, threads) || record.event.runId, id]);
   const streamKey = (event) => JSON.stringify([event.runId, event.payload?.transport_request_id || event.request_id ||
     sources.get(event.payload?.source_event_id)?.request_id || event.payload?.connection_id || event.connection_id]);
   const truncated = (event) => event?.body_truncated || event?.body_json_truncated;
@@ -84,7 +117,7 @@ export function buildContextChain(events, selectedId, threads = nativeRunThreads
       const priorActive = active.get(key);
       const source = sources.get(event.payload?.source_event_id);
       const inputKey = Object.hasOwn(body, 'input') ? 'input' : 'messages';
-      const record = { event, body, index, output: [], outputSources: [], response: null, issues: [], completedIndex: Infinity,
+      const record = { event, body, index, output: [], outputSources: [], itemsById: new Map(), response: null, issues: [], completedIndex: Infinity,
         streaming: body.stream === true || event.payload?.transport === 'ws' || source?.type === 'network.ws.frame',
         parentId: null, snapshotIssues: [], linked: [] };
       if (truncated(source)) record.snapshotIssues.push('链路中存在截断请求');
@@ -93,8 +126,10 @@ export function buildContextChain(events, selectedId, threads = nativeRunThreads
       // A later duplicate response ID or missing-frame recovery cannot rewrite history.
       if (body.previous_response_id) {
         const parent = responses.get(responseKey(record, body.previous_response_id));
-        if (!parent) record.snapshotIssues.push(`未找到可安全关联的前序响应：${body.previous_response_id}`);
-        else {
+        // A CLI-confirmed thread can fill a missing tag only inside its run.
+        if (!parent || (parent.event.runId !== event.runId && (!requestSessionId(parent.event) || !requestSessionId(event)))) {
+          record.snapshotIssues.push(`未找到可安全关联的前序响应：${body.previous_response_id}`);
+        } else {
           const status = parent.response?.payload?.status || parent.response?.payload?.response?.status;
           if (parent.error || parent.issues.length || (status && status !== 'completed')) {
             record.snapshotIssues.push('前序响应不完整或未成功完成，停止关联', ...parent.issues);
@@ -119,7 +154,7 @@ export function buildContextChain(events, selectedId, threads = nativeRunThreads
     const record = active.get(key);
     const id = event.payload?.response_id || event.payload?.response?.id;
     const ownerKey = id && JSON.stringify([key, id]);
-    if (!record || !matchesRequest(record.event, event)) {
+    if (!record || !matchesRequest(record.event, event, threads)) {
       // Remember excluded frames too: a later untagged terminal on this socket
       // must not be adopted by a different thread's newly active request.
       if (ownerKey && !responseOwners.has(ownerKey)) responseOwners.set(ownerKey, null);
@@ -153,12 +188,7 @@ export function buildContextChain(events, selectedId, threads = nativeRunThreads
       (record.replyFragments ??= []).push(event);
     }
     if (['model.response.item', 'model.response.message', 'model.tool_call'].includes(event.type) && item) {
-      const sourceId = event.payload?.source_event_id || event.id;
-      const duplicate = record.outputSources.some(entry => entry.eventId === event.id);
-      if (!duplicate) {
-        record.output.push(item);
-        record.outputSources.push({ eventId: event.id, sourceEventId: sourceId, source: event.payload?.output_source || 'output_item.done' });
-      }
+      appendOutput(record, event, item);
     }
     if (event.type === 'model.response.completed') {
       record.response = event;
@@ -168,6 +198,7 @@ export function buildContextChain(events, selectedId, threads = nativeRunThreads
         // Native continuation consumes OutputItemDone in arrival order. The
         // terminal snapshot is independent evidence, not extra native history.
         if (Array.isArray(terminal) && terminal.length > record.output.length) record.issues.push('流式完成项缺失；最终响应仅供审计，不能作为已验证的原生续接输入');
+        else if (Array.isArray(terminal) && terminal.length) checkTerminalIds(record, terminal);
         if (!record.output.length && !Array.isArray(terminal)) record.issues.push('前序响应没有保留输出项，历史可能不完整');
       } else if (Array.isArray(terminal)) {
         record.output = terminal.slice();
