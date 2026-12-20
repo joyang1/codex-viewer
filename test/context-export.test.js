@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { inspectRequestContext } from '../public/context-inspector.js';
 import { buildContextExport, buildContextAudit, formatContextJson } from '../public/context-export.js';
 import { renderContextWorkbench } from '../public/context-workbench.js';
+import { contextComposition } from '../public/context-breakdown.js';
 
 const request = (id, body, runId = 1) => ({ id, runId, type: 'model.request', payload: { request_body: body } });
 const done = (id, output) => ({ id: `done-${id}`, runId: 1, type: 'model.response.completed', payload: { response_id: id, status: 'completed', response: { id, output } } });
@@ -18,6 +19,26 @@ const context = (scope = 'linked') => inspectRequestContext(events(), 'b', { sco
 test('sent JSON preserves the exact request and all unknown fields', () => {
   assert.deepEqual(buildContextExport(context('sent')), continuation);
   assert.equal(formatContextJson(context('sent')), JSON.stringify(continuation, null, 2));
+});
+
+test('a displayed reply changes neither the input export nor the text sent to the tokenizer', () => {
+  const sequence = events().slice(0, -1);
+  const snapshot = () => {
+    const spans = [];
+    const observation = contextComposition(sequence, { runId: 1, onText: (...span) => spans.push(span) });
+    const view = inspectRequestContext(sequence, 'b', { scope: 'linked' });
+    const { context, metrics } = buildContextExport(view);
+    return { context, metrics, observation, spans };
+  };
+  const before = snapshot();
+  assert.ok(before.spans.length);
+  const answer = { type: 'message', role: 'assistant', phase: 'final_answer', content: 'unique-output-marker' };
+  sequence.push(done('response-b', [answer]));
+  const view = inspectRequestContext(sequence, 'b', { scope: 'linked' });
+  assert.equal(view.reply, answer.content);
+  assert.deepEqual(snapshot(), before);
+  assert.doesNotMatch(formatContextJson(view), /unique-output-marker/);
+  assert.deepEqual(buildContextAudit(view).requests.at(-1).output, [answer]);
 });
 
 test('separate audit JSON retains original instructions, skills, tools, outputs and provenance', () => {

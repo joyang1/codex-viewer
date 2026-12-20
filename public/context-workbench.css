@@ -221,9 +221,13 @@ body[data-detail-tab='context'] .detail-scroll { display: block; padding: 0; ove
   .cx-registry-row svg { grid-area: 1 / 2 / 4; }
 }
 .cx-method { font-size: 12px; color: var(--wb-muted); margin-top: 10px; }
-.cx-reply { margin-block: 16px; border-left: 2px solid var(--wb-success); padding: 6px 14px; }
-.cx-reply summary { cursor: pointer; font-size: 13px; font-weight: 600; }
-.cx-reply small { color: var(--wb-muted); margin-left: 12px; font-weight: 400; }
+.cx-reply { scroll-margin-block: 16px; }
+.cx-reply > summary { cursor: pointer; list-style: none; }
+.cx-reply > summary::-webkit-details-marker { display: none; }
+.cx-reply > summary svg { width: 16px; height: 16px; margin: 3px auto; stroke: var(--wb-muted); fill: none; stroke-width: 1.6; }
+.cx-reply[open] > summary svg { transform: rotate(90deg); }
+.cx-reply > summary .cx-sequence-title { font-weight: 600; white-space: normal; }
+.cx-reply .conversation-bubble-text { margin: 0 10px 16px 140px; padding-inline-end: 6px; }
 .context-inspector .conversation-bubble-text { margin-top: 10px; max-height: 18rem; overflow: auto; font-size: 14px; line-height: 1.7; white-space: normal; color: var(--wb-text); }
 .context-inspector .conversation-bubble-text :is(h1,h2,h3,h4,p,ol,ul,pre) { margin: 0 0 8px; }
 .context-inspector .conversation-bubble-text :is(h1,h2,h3,h4) { font-size: 16px; }
@@ -257,13 +261,16 @@ body[data-detail-tab='context'] .detail-scroll { display: block; padding: 0; ove
 .cx-section-title > span { font-size: 11px; color: var(--wb-muted); }
 .cx-section-title button { font-size: 11px; color: var(--wb-muted); border: 0; }
 .cx-sequence { list-style: none; padding: 0; margin: 0; }
-.cx-workbench .cx-sequence button { position: relative; display: grid; grid-template-columns: 24px 82px minmax(0, 1fr) auto; align-items: start; gap: 12px; width: 100%; padding: 16px 10px; border: 0; border-radius: 9px; text-align: left; background: transparent; }
-.cx-workbench .cx-sequence button:hover { background: var(--wb-sidebar); }
-.cx-sequence li + li { border-top: 1px solid var(--wb-line); }
+.cx-workbench .cx-sequence button, .cx-reply > summary { position: relative; display: grid; grid-template-columns: 24px 82px minmax(0, 1fr) auto; align-items: start; gap: 12px; width: 100%; padding: 16px 10px; border: 0; border-radius: 9px; text-align: left; background: transparent; }
+.cx-workbench .cx-sequence button:hover, .cx-reply > summary:hover { background: var(--wb-sidebar); }
+.cx-sequence > li + li { border-top: 1px solid var(--wb-line); }
+.cx-workbench [data-jump-reply] { color: var(--wb-accent); font-size: 12px; }
 .cx-order { color: var(--wb-muted); font: 11px 'SFMono-Regular', Consolas, monospace; padding-top: 5px; }
 .cx-role { background: color-mix(in srgb, var(--kind) 12%, var(--wb-panel)); border-radius: 5px; color: var(--wb-text); font-size: 11px; padding: 4px 6px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .cx-sequence-title { font-size: 13px; font-weight: 500; min-width: 0; line-height: 1.6; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .cx-sequence-title small { display: block; font-size: 12px; font-weight: 400; color: var(--wb-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: 4px; }
+.cx-registry-blocks { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.cx-registry-blocks, .cx-registry-blocks small { white-space: normal; overflow-wrap: anywhere; }
 .cx-sequence-state { font-size: 11px; color: var(--wb-muted); padding-top: 4px; }
 .cx-sequence-caption, .cx-empty-inline, .cx-delta p { font-size: 12px; color: var(--wb-muted); line-height: 1.7; }
 .cx-provenance { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; padding-bottom: 20px; margin-bottom: 24px; border-bottom: 1px solid var(--wb-line); color: var(--wb-muted); font-size: 11px; overflow-wrap: anywhere; }
@@ -362,8 +369,9 @@ body[data-detail-tab='context'] .detail-scroll { display: block; padding: 0; ove
   .cx-reader-title button { font-size: 10px; padding: 7px; }
   .cx-scope-note { font-size: 11px; }
   .cx-overview-counts { gap: 8px; }
-  .cx-workbench .cx-sequence button { grid-template-columns: 18px 64px minmax(0, 1fr); gap: 7px; padding: 14px 0; }
-  .cx-sequence .cx-sequence-state { grid-column: 3; padding: 0; }
+  .cx-workbench .cx-sequence button, .cx-reply > summary { grid-template-columns: 18px 64px minmax(0, 1fr); gap: 7px; padding: 14px 0; }
+  .cx-sequence .cx-sequence-state, .cx-reply .cx-sequence-state { grid-column: 3; padding: 0; }
+  .cx-reply .conversation-bubble-text { margin-inline: 0; }
   .cx-diff, .cx-call-stages { grid-template-columns: minmax(0, 1fr); }
   .cx-footnote { padding: 8px 14px; font-size: 9px; line-height: 1.6; }
   .session-diagnostics { padding: 8px 14px; }

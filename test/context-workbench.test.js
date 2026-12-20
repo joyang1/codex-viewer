@@ -174,6 +174,20 @@ test('registry does not count quoted notices, tool definitions, results or unmar
   assert.doesNotMatch(html, /<img/);
 });
 
+test('one developer input with two registry notices shows both exact paths in the same row', () => {
+  const content = ['Added', 'Removed'].map(verb => ({
+    type: 'input_text', text: '<tools>' + verb + ' deferred tool namespaces:\n- demo: Read\n</tools>'
+  }));
+  const input = [{ type: 'message', role: 'developer', content }];
+  for (const scope of ['linked', 'sent']) {
+    const view = inspectRequestContext([request('a', { input })], 'a', { scope });
+    const list = renderContextWorkbench(view).html.split('<ol class="cx-sequence">')[1].split('</ol>')[0];
+    assert.equal((list.match(/<li /g) || []).length, 1);
+    assert.match(list, /注册[\s\S]*input\[0\]\.content\[0\][\s\S]*移除[\s\S]*input\[0\]\.content\[1\]/);
+    assert.deepEqual(view.input, input);
+  }
+});
+
 test('reasoning previews show only provided public summaries, not encrypted fields', () => {
   const item = { type: 'reasoning', encrypted_content: 'opaque', summary: [{ type: 'summary_text', text: 'Public summary' }] };
   assert.equal(readableContextText(item), 'Public summary');

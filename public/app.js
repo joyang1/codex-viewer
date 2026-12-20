@@ -5505,7 +5505,10 @@ function renderContextInspector() {
   const events = traceEvents();
   const follow = els.followEvents.checked;
   const scoped = conversationEvents();
-  const current = events.findLast(event => event.id === state.selectedEventId);
+  const currentTurn = state.conversation.pendingTurn || state.conversation.turns.at(-1);
+  const focusId = contextSelectionId(events, state.selectedEventId, follow,
+    state.traceScope === 'conversation' ? currentTurn?.run_id : undefined);
+  const current = events.findLast(event => event.id === focusId);
   const local = current && scoped.includes(current) ? evidenceFor(scoped, current.runId, true) : null;
   if (local && (local.ended || (!follow && state.contextNode === 'harness'))) {
     const key = [current.runId, local.reason, local.loading, local.trace?.items.length, local.run.length, t('trace.context')].join(':');
@@ -5519,9 +5522,9 @@ function renderContextInspector() {
     }
     return;
   }
-  const handoff = follow && (events === scoped || scoped.some(event => event.id === state.selectedEventId))
+  const handoff = follow && (events === scoped || scoped.includes(current))
     ? previousTurnContext(scoped, state.conversation) : null;
-  const selection = handoff?.id ?? contextSelectionId(events, state.selectedEventId, follow);
+  const selection = handoff?.id ?? focusId;
   let context = inspectRequestContext(events, selection, { scope: state.contextScope });
   const preview = !context && sameRunPreview(events, selection);
   if (preview) context = inspectRequestContext(events, preview.id, { scope: state.contextScope });
@@ -5579,7 +5582,9 @@ function renderContextInspector() {
     state.contextJsonState.openPaths = state.contextJsonTree.snapshot();
   }
   const callsOpen = old.querySelector('.cx-calls')?.open ?? true;
-  const scroll = Object.fromEntries(['.cx-navigation', '.cx-call-list', '.cx-directory > nav', '.cx-reader', '.cx-json-tree', '.cx-full-json'].map((selector) => {
+  const scrollSelectors = ['.cx-navigation', '.cx-call-list', '.cx-directory > nav'];
+  if (sameRequest) scrollSelectors.push('.cx-reader', '.cx-json-tree', '.cx-full-json', '.cx-reply .conversation-bubble-text');
+  const scroll = Object.fromEntries(scrollSelectors.map((selector) => {
     const element = old.querySelector(selector);
     return [selector, [element?.scrollLeft || 0, element?.scrollTop || 0]];
   }));
@@ -6598,6 +6603,14 @@ function bootstrap() {
     if (input && position != null) input.setSelectionRange(position, position);
   });
   els.contextInspector.addEventListener('click', async (event) => {
+    if (event.target.closest('[data-jump-reply]')) {
+      const reply = els.contextInspector.querySelector('.cx-reply');
+      if (!reply) return;
+      reply.open = true;
+      reply.querySelector('summary').focus({ preventScroll: true });
+      reply.scrollIntoView({ block: 'nearest' });
+      return;
+    }
     const target = event.target.closest('[data-trace-target]')?.dataset.traceTarget;
     if (target === 'timeline') {
       setViewerTab('timeline');

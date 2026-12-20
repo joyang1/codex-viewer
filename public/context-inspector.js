@@ -1,6 +1,6 @@
 import { buildContextChain, matchesRequest, nativeRunThreads, sameContextSession, requestSessionId } from './context-chain.js';
 import { requestContextFor, runTraceEvents } from './conversation-trace.js';
-import { assistantMessageText, capturedAssistantText, cliAnswer } from './conversation-output.js';
+import { responseReply, cliAnswer } from './conversation-output.js';
 import { inspectHarnessEvidence } from './harness-evidence.js';
 import { describeRequestSequence, isSetup } from './context-selection.js';
 import { measureContextRecord } from './context-metrics.js';
@@ -98,19 +98,15 @@ export function inspectRequestContext(events, selectedId, { scope = 'sent' } = {
   const inputKey = Object.hasOwn(body, 'input') ? 'input' : 'messages';
   const sentInput = Array.isArray(body[inputKey]) ? body[inputKey] : body[inputKey] == null ? [] : [body[inputKey]];
   const chain = buildContextChain(events, request.event.id, threads);
-  const { output, response, replyFragments } = chain.current;
-  const snapshots = response?.payload?.response?.output;
-  const messages = [...output, ...(Array.isArray(snapshots) ? snapshots : [])].filter(item => assistantMessageText(item));
-  const final = messages.findLast(item => item.phase === 'final_answer');
-  const replies = items => Array.isArray(items)
-    ? items.filter(item => item?.phase !== 'commentary').map(assistantMessageText).filter(Boolean).join('\n\n') : '';
-  const responseText = assistantMessageText(final) || replies(output) || replies(snapshots) ||
-    (!messages.length && response && replyFragments ? capturedAssistantText(replyFragments, request.event.runId) : '');
+  const responseText = responseReply(chain.current, sources);
   const run = runTraceEvents(events, request.event);
   const last = run.findLast(e => e.type === 'model.request' && !isSetup(e));
   const runAnswer = !responseText && last === request.event && request.event.runId > 0 &&
     run.filter(e => e.type === 'session.request').length <= 1
-    ? cliAnswer(run.slice(run.indexOf(last) + 1), request.event.runId) : '';
+    ? cliAnswer(run.slice(run.indexOf(last) + 1), request.event.runId, {
+      afterRequest: true,
+      turnId: body.client_metadata?.turn_id || request.event.payload.turn_id || request.event.turn_id
+    }) : '';
   const conversationRecords = chain.records.filter((record) => record.index <= chain.current.index);
   const input = scope === 'linked' ? chain.linked.map((entry) => entry.value) : sentInput;
   const priorInput = prior?.[inputKey];

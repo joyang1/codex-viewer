@@ -12,12 +12,15 @@ export function assistantMessageText(item) {
 
 // CLI events can have just the original payload (e.g. restored captures).
 // Never use a tool's text/output or a reasoning item as a chat answer.
-export function cliAnswer(events, runId) {
+export function cliAnswer(events, runId, { afterRequest = false, turnId } = {}) {
   let answer = '';
   let final = '';
   for (const event of events) {
     if (event.runId !== runId || event.stream === 'stderr') continue;
+    if (afterRequest && event.type === 'turn.started') break;
     const item = event.payload?.item ?? event.item;
+    const eventTurn = event.payload?.turn_id || event.turn_id || item?.turn_id;
+    if (turnId && eventTurn && eventTurn !== turnId) continue;
     if (event.type === 'turn.completed' && typeof event.payload?.last_agent_message === 'string') {
       final = event.payload.last_agent_message.trim() || final;
     }
@@ -29,6 +32,35 @@ export function cliAnswer(events, runId) {
     if (item.phase === 'final_answer') final = answer;
   }
   return final || answer;
+}
+
+// Display-only fallback. Text fragments do not certify new input for a
+// continuation. A completed progress message must not hide a different reply.
+export function responseReply(record, sources) {
+  const { output, response, replyFragments } = record;
+  const snapshot = response?.payload?.response?.output;
+  const terminal = Array.isArray(snapshot) ? snapshot : [];
+  const final = [...output, ...terminal].findLast(item => item?.phase === 'final_answer' && assistantMessageText(item));
+  if (final) return assistantMessageText(final);
+  const replies = items => items.filter(item => item?.phase !== 'commentary')
+    .map(assistantMessageText).filter(Boolean).join('\n\n');
+  const text = replies(output) || replies(terminal);
+  if (text || !response || !replyFragments?.length) return text;
+
+  const progress = [];
+  function mark(item, index) {
+    if (item?.phase === 'commentary') progress.push({ id: item.id, index });
+  }
+  terminal.forEach(mark);
+  output.forEach((item, i) => {
+    const event = sources.get(record.outputSources[i]?.eventId);
+    mark(item, event?.payload?.output_index ?? i);
+  });
+  const fragments = replyFragments.filter(({ payload }) => progress.every(({ id, index }) => {
+    if (id && payload.item_id) return id !== payload.item_id;
+    return payload.output_index != null && index !== payload.output_index;
+  }));
+  return capturedAssistantText(fragments, record.event.runId);
 }
 
 // Only captured assistant text is retained. Opaque reasoning and tool output are not prose.
