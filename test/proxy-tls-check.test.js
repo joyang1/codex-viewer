@@ -223,17 +223,23 @@ const browserModule = process.env.I18N_PLAYWRIGHT_PATH;
 test('browser: distinguish local availability, real upstream activity and anonymous TLS checks', {
   skip: !browserModule, timeout: 30000
 }, async t => {
-  const { root, ca, url, get, configPath } = await setup(t, { codexBin: 'codex' });
+  const { root, ca, url, get, configPath, endpoint } = await setup(t, { codexBin: 'codex' });
   const target = await upstream(t, root);
-  const connections = await connectProxy(t, target);
   await fs.writeFile(configPath, 'openai_base_url="https://fixture.invalid/private-path"');
   const { chromium } = await import(pathToFileURL(browserModule).href);
-  const browser = await chromium.launch({ channel: 'chrome', headless: true });
+  // On Linux Chrome can inherit https_proxy and send background CONNECTs
+  // before navigation. Install the test proxy only in Viewer after launch.
+  const browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--no-proxy-server'] });
   t.after(() => browser.close());
+  const connections = await connectProxy(t, target);
   const page = await browser.newPage({ locale: 'zh-CN', viewport: { width: 1360, height: 900 },
     colorScheme: 'light', deviceScaleFactor: 2, reducedMotion: 'reduce' });
   page.setDefaultTimeout(6000);
   const errors = [];
+  const checks = [];
+  page.on('request', request => {
+    if (request.url() === endpoint) checks.push(request.method());
+  });
   page.on('pageerror', e => errors.push(e.message));
   await page.addInitScript(() => localStorage.setItem('codex-viewer.locale', 'zh-CN'));
   await page.goto(url);
@@ -253,7 +259,8 @@ test('browser: distinguish local availability, real upstream activity and anonym
   assert.equal(await page.locator('#proxyLocalState').textContent(), '已启动');
   assert.equal(await page.locator('#proxyRequestState').textContent(), '暂无结果');
   assert.equal(await page.locator('#proxyTlsState').textContent(), '未检测');
-  assert.equal(connections.length, 0);
+  assert.deepEqual(checks, [], 'Opening the panel must not start a TLS check');
+  assert.equal(connections.length, 0, 'Only a manual check may open a tunnel');
   const before = await get('status');
   const pending = page.waitForRequest('**/api/proxy/tls-check');
   await button.click();
@@ -262,6 +269,8 @@ test('browser: distinguish local availability, real upstream activity and anonym
   assert.equal(check.headers().authorization, undefined);
   assert.equal(check.headers().cookie, undefined);
   await panel.locator('[data-state="failed"]').waitFor();
+  assert.deepEqual(checks, ['POST']);
+  assert.deepEqual(connections.map(([host]) => host), ['fixture.invalid:443']);
   assert.match(await details.innerText(), /UNABLE_TO_VERIFY_LEAF_SIGNATURE/);
   assert.match(await page.locator('#proxyTlsHint').innerText(), /NODE_EXTRA_CA_CERTS/);
   await capture('tls-zh-CN');
@@ -288,7 +297,8 @@ test('browser: distinguish local availability, real upstream activity and anonym
   assert.equal(after.runId, before.runId);
   assert.deepEqual(after.stats, before.stats);
   assert.equal(after.app_server.running, false);
-  assert.equal(connections.length, 2);
+  assert.deepEqual(checks, ['POST', 'POST']);
+  assert.deepEqual(connections.map(([host]) => host), ['fixture.invalid:443', 'fixture.invalid:443']);
   assert.equal(target.requests(), 0);
   assert.deepEqual(errors, []);
 });

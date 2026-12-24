@@ -30,7 +30,7 @@ Open [127.0.0.1:3789](http://127.0.0.1:3789). Already using Codex in a terminal?
 
 **Check TLS before sending a prompt.** Open **Local proxy → Check TLS** to distinguish the local listener, actual upstream requests and a separate TLS handshake. The check sends no login credentials, starts no Codex turn and adds nothing to the trace or token counts. [Network troubleshooting](#network-troubleshooting) · [Issue #20](https://github.com/joyang1/codex-viewer/issues/20)
 
-Upgrading? Stop the previous Viewer, run `npx @tommyyang94/codex-viewer@0.1.9 --port 3789`, then reload the tab. Look for **v0.1.9** under **Codex Viewer**. If your CLI does not support `codex app-server`, append `--runner exec`.
+**Upgrading?** The GitHub branch can be ahead of npm. Check the published version with `npm view @tommyyang94/codex-viewer version`. Once 0.1.9 is published, stop the previous Viewer, run `npx @tommyyang94/codex-viewer@0.1.9 --port 3789` and reload the tab. Look for **v0.1.9** under **Codex Viewer**. If your CLI does not support `codex app-server`, append `--runner exec`.
 
 ## Quick start
 
