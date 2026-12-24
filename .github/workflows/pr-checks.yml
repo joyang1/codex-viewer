@@ -1,0 +1,27 @@
+name: Pull request checks
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - run: npm ci
+      - name: Run tests including Chrome workspace regressions
+        env:
+          I18N_PLAYWRIGHT_PATH: ${{ github.workspace }}/node_modules/playwright-core/index.mjs
+        run: npm test --silent
+      - name: Check publish tarball
+        run: npm pack --dry-run

@@ -30,7 +30,7 @@ npx @tommyyang94/codex-viewer --port 3789
 
 **发消息前就能检查 TLS。** 点击**本地代理 → 检查 TLS**，分别查看本地代理、真实上游请求和 TLS 握手的状态。自检不发送提示词或登录凭据，不启动 Codex 对话，不计入请求追踪和 Token 统计。[网络排查](#网络排查) · [Issue #20](https://github.com/joyang1/codex-viewer/issues/20)
 
-升级时先停止旧服务，运行 `npx @tommyyang94/codex-viewer@0.1.9 --port 3789`，再刷新页面。确认 **Codex Viewer** 下方显示 **v0.1.9**。如果本机 CLI 不支持 `codex app-server`，在命令末尾加上 `--runner exec` 即可使用兼容模式。
+**升级前**，先用 `npm view @tommyyang94/codex-viewer version` 查看 npm 已发布的版本。GitHub 主分支可能先于 npm 更新。确认 0.1.9 已发布后，停止旧服务，运行 `npx @tommyyang94/codex-viewer@0.1.9 --port 3789`，再刷新页面。确认 **Codex Viewer** 下方显示 **v0.1.9**。如果本机 CLI 不支持 `codex app-server`，在命令末尾加上 `--runner exec` 即可使用兼容模式。
 
 ## 快速开始
 
