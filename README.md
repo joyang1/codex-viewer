@@ -26,13 +26,11 @@ Open [127.0.0.1:3789](http://127.0.0.1:3789). Already using Codex in a terminal?
 
 *One turn, two generation requests and one connection prewarm. All screenshots use synthetic data.*
 
-## What's new in 0.1.8
+## What's new in 0.1.9
 
-- **Keep Codex running between turns.** The web workspace now uses a persistent `codex app-server` by default. Follow-ups reuse the loaded thread and can reuse MCP connections. New chats have separate threads.
-- **Stop one turn, not the process.** Review command and file-change approvals in the browser. Reload during a reply to reconnect to the running task without sending it again.
-- **Trace the right request.** When turns share a WebSocket, matching late responses stay with their original request. Tool results and catalog changes show the source request number, so you can distinguish a new declaration from one carried forward in history.
+**Check TLS before sending a prompt.** Open **Local proxy → Check TLS** to distinguish the local listener, actual upstream requests and a separate TLS handshake. The check sends no login credentials, starts no Codex turn and adds nothing to the trace or token counts. [Network troubleshooting](#network-troubleshooting) · [Issue #20](https://github.com/joyang1/codex-viewer/issues/20)
 
-Upgrading? Stop the previous Viewer, run `npx @tommyyang94/codex-viewer@0.1.8 --port 3789`, then reload the tab. Look for **v0.1.8** under **Codex Viewer**. If your CLI does not support `codex app-server`, append `--runner exec`.
+Upgrading? Stop the previous Viewer, run `npx @tommyyang94/codex-viewer@0.1.9 --port 3789`, then reload the tab. Look for **v0.1.9** under **Codex Viewer**. If your CLI does not support `codex app-server`, append `--runner exec`.
 
 ## Quick start
 
@@ -159,7 +157,33 @@ A filtered trace export freezes the matching rows before fetching deferred raw b
 
 ### Network troubleshooting
 
-Viewer respects HTTP(S) proxy environment variables and `NO_PROXY`. On macOS it also checks system proxy settings. For `UNABLE_TO_VERIFY_LEAF_SIGNATURE`, check the upstream certificate chain. If your organization uses a private CA, set `NODE_EXTRA_CA_CERTS=/path/to/trusted-ca.pem` before starting Viewer. Where supported, Node's [system trust store](https://nodejs.org/api/tls.html#tlsgetcacertificatestype) is also used. Verification stays enabled. A certificate failure is reported as a non-retryable proxy error. Viewer never replays a sent model request after a disconnect.
+Open the proxy menu on **localhost** and select **Check TLS**. A listening local proxy does not guarantee a working connection to the model service. The check uses the configured provider or the last matching built-in service (ChatGPT by default). It respects proxy environment variables, `NO_PROXY` and macOS system proxy settings. It never sends an HTTP request to the model or upgrades a WebSocket.
+
+<img src="https://raw.githubusercontent.com/joyang1/codex-viewer/main/docs/screenshots/tls-en.png" alt="Local proxy listening while TLS verification fails for a simulated upstream" width="352">
+
+- **Verified** means the TLS certificate and hostname passed. Check the displayed host, issuer and validity dates. This does not test login, model access or WebSocket upgrade support.
+- **PROXY_HTTP_407** means the proxy requires authentication. The check deliberately omits proxy credentials, even if configured. Plain HTTP endpoints have no TLS to test.
+- **UNABLE_TO_VERIFY_LEAF_SIGNATURE** means Node could not verify the certificate chain. Check for missing intermediates. A private root trusted by system curl may be absent from [Node's trust store](https://nodejs.org/api/tls.html#tlsgetcacertificatestype). Certificate failures are not retried by Viewer.
+
+<details>
+<summary>macOS: use a verified corporate CA for one Viewer launch</summary>
+
+Ask your administrator for the approved public CA certificate and its SHA-256 fingerprint. In [Keychain Access](https://support.apple.com/guide/keychain-access/import-and-export-keychain-items-kyca35961/mac), select that certificate under **Certificates**, then **File → Export Items**. Export only the certificate, never a private key or identity. Save it as `~/Downloads/company-root.cer` (DER). If you already have a PEM file, skip conversion.
+
+```bash
+openssl x509 -inform DER -in "$HOME/Downloads/company-root.cer" -out "$HOME/company-root.pem"
+openssl x509 -in "$HOME/company-root.pem" -noout -subject -issuer -fingerprint -sha256
+```
+
+Compare the fingerprint with the approved one. Only if it matches, stop the old process and start the installed CLI with [NODE_EXTRA_CA_CERTS](https://nodejs.org/api/cli.html#node_extra_ca_certsfile) set for this invocation:
+
+```bash
+NODE_EXTRA_CA_CERTS="$HOME/company-root.pem" codex-viewer --port 3789
+```
+
+Node reads this variable at startup. Reload the page and check TLS again. Do not disable certificate verification or trust an unknown certificate to suppress the error.
+
+</details>
 
 ## CLI options
 

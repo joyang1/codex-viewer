@@ -45,8 +45,21 @@
             <details id="proxyConnect" class="proxy-connect">
               <summary><span id="proxyIndicator" data-i18n="proxy.offline">代理未连接</span></summary>
               <div class="proxy-panel">
-                <strong data-i18n="proxy.title">接入原生 Codex · 只代理，不重写上下文</strong>
-                <p data-i18n="proxy.help">在项目终端运行此命令，继续使用原生 Codex；在“请求追踪”查看它实际发送的上下文。不会修改全局配置，也不会自动接管已打开的桌面会话。</p>
+                <section class="proxy-check" aria-labelledby="proxyCheckTitle">
+                  <div class="proxy-check-head">
+                    <strong id="proxyCheckTitle" data-i18n="tls.title">连接诊断</strong>
+                    <button id="checkProxyTls" type="button" disabled>检查 TLS</button>
+                  </div>
+                  <dl>
+                    <dt data-i18n="tls.local">本地代理</dt><dd id="proxyLocalState"></dd>
+                    <dt data-i18n="tls.upstream">上游请求</dt><dd id="proxyRequestState"></dd>
+                    <dt data-i18n="tls.label">TLS 自检</dt><dd id="proxyTlsState" role="status"></dd>
+                  </dl>
+                  <div id="proxyTlsDetails" hidden data-i18n-ignore></div>
+                  <p id="proxyTlsHint"></p>
+                </section>
+                <strong data-i18n="proxy.title">接入原生 Codex</strong>
+                <p data-i18n="proxy.help">在项目终端运行以下命令，追踪新会话的原始请求，不修改全局配置。</p>
                 <code id="proxyConnectCommand">正在读取代理地址…</code>
                 <button id="copyProxyCommand" type="button" data-i18n="proxy.copy" disabled>复制接入命令</button>
                 <span id="proxyCopyStatus" role="status"></span>

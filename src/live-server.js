@@ -16,6 +16,7 @@ import { createDelivery, streamSnapshot } from './live/event-delivery.js';
 import { deriveModelTraceEvents } from './live/model-trace.js';
 export { deriveModelTraceEvents };
 import { DirectBackendProxy } from './live/direct-proxy.js';
+import { checkUpstreamTls } from './live/proxy/tls-check.js';
 import { routeCodexCommand } from './live/inference-route.js';
 import { DEFAULT_MAX_BODY_BYTES, DEFAULT_MAX_WS_BYTES, DEFAULT_MAX_JSON_BYTES } from './live/proxy/constants.js';
 import { readLocalModels } from './live/local-models.js';
@@ -561,6 +562,8 @@ export async function startServer({ host = '127.0.0.1', port = 3789, options = {
     });
   }
 
+  let lastUpstreamOrigin;
+  let activeTlsCheck;
   let proxyStatus = {
     enabled: false,
     error: null,
@@ -586,6 +589,7 @@ export async function startServer({ host = '127.0.0.1', port = 3789, options = {
     },
     onUpstreamStatus(status) {
       if (status.runId !== activeRunId && (status.runId || terminal.getStatus().state === 'running')) return;
+      lastUpstreamOrigin = new URL(status.url).origin;
       const failed = status.state === 'error';
       proxyStatus = { ...proxyStatus, error:null, upstream_state:status.state, upstream_error: failed ? status.summary : null,
         upstream_error_code:failed ? status.code : null, upstream_error_at:failed ? status.at : null };
@@ -746,6 +750,27 @@ export async function startServer({ host = '127.0.0.1', port = 3789, options = {
 
   app.get('/api/proxy/status', (_req, res) => {
     res.json({ proxy: proxyStatus });
+  });
+
+  app.post('/api/proxy/tls-check', async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const origin = req.get('origin');
+    if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress) ||
+        !/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(req.get('host') || '') ||
+        (origin && origin !== 'http://' + req.get('host')) ||
+        req.get('X-Codex-Viewer') !== 'tls-check') return res.sendStatus(403);
+    if (!proxyStatus.enabled) return res.status(503).json({ code: 'PROXY_OFFLINE' });
+    if (activeTlsCheck) return res.status(409).json({ code: 'CHECK_BUSY' });
+    const check = activeTlsCheck = new AbortController();
+    res.once('close', () => check.abort());
+    try {
+      const result = await checkUpstreamTls({ proxy, configPath, lastUrl: lastUpstreamOrigin, signal: check.signal });
+      if (!res.destroyed) res.json(result);
+    } catch {
+      if (!res.destroyed) res.status(500).json({ code: 'TLS_ERROR' });
+    } finally {
+      activeTlsCheck = null;
+    }
   });
 
   app.get('/api/workspace/check', (req, res) => {
@@ -1167,6 +1192,7 @@ export async function startServer({ host = '127.0.0.1', port = 3789, options = {
       sockets.clear();
     },
     async stopProxy() {
+      activeTlsCheck?.abort();
       await appServer.close();
       await proxy.stop();
     },

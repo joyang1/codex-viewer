@@ -155,19 +155,26 @@ export function resolveProxyUrl(targetUrl) {
  * Create a proxy agent for a target URL
  * @param {string} targetUrl
  * @param {AbortSignal} [signal]
+ * @param {{ anonymous?: boolean }} [options]
  * @returns {HttpsProxyAgent|undefined}
  */
-export function getProxyAgent(targetUrl, signal) {
+export function getProxyAgent(targetUrl, signal, { anonymous = false } = {}) {
   const proxyUrl = resolveProxyUrl(targetUrl);
   if (!proxyUrl) {
     return undefined;
   }
 
   if (!/^https?:\/\//i.test(proxyUrl)) throw Object.assign(new Error('An HTTP(S) upstream proxy URL is required'), { code: 'INVALID_PROXY' });
+  const endpoint = new URL(proxyUrl);
+  if (anonymous) {
+    // https-proxy-agent otherwise builds Proxy-Authorization from the URL.
+    endpoint.username = '';
+    endpoint.password = '';
+  }
   // CONNECT can stall before ClientRequest has a socket to destroy. Its signal
   // must belong to this tunnel only, not a cached agent shared with other runs.
-  return new HttpsProxyAgent(proxyUrl, {
-    ...(/^https:/i.test(proxyUrl) ? upstreamTls() : {}),
+  return new HttpsProxyAgent(endpoint, {
+    ...(endpoint.protocol === 'https:' ? upstreamTls() : {}),
     signal
   });
 }
