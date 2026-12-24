@@ -28,6 +28,7 @@ import {
 } from './conversation-trace.js';
 import { compactDiagnostic, createFrameBatch, latestFailure, virtualEvents } from './live-events.js';
 import { conversationFailure } from './conversation-outcome.js';
+import { mountProxyCheck } from './proxy-check.js';
 
 const els = {
   codexIcon: document.querySelector('#codexIcon'),
@@ -2400,7 +2401,7 @@ function scheduleWorkspaceCheck() {
 
 function setSocketState(online) {
   if (!online) {
-    renderProxyIndicator('offline');
+    renderProxy({ enabled: false });
     showApproval(null);
   }
   els.socketBadge.textContent = `socket: ${online ? 'online' : 'offline'}`;
@@ -2486,16 +2487,7 @@ function rejectBusySubmission() {
   return true;
 }
 
-function renderProxyIndicator(status) {
-  els.proxyConnect.dataset.status = status;
-  if (status === 'offline') {
-    delete els.proxyConnect.dataset.baseUrl;
-    showProxyCommand('', 'proxy.unavailable');
-  }
-  const indicator = document.querySelector('#proxyIndicator');
-  indicator.dataset.i18n = 'proxy.' + status;
-  indicator.textContent = t(indicator.dataset.i18n);
-}
+const renderProxyCheck = mountProxyCheck(els.proxyConnect);
 
 function showProxyCommand(command, fallbackKey) {
   els.copyProxyCommand.disabled = !command;
@@ -2505,7 +2497,7 @@ function showProxyCommand(command, fallbackKey) {
 }
 
 function renderProxy(proxy) {
-  renderProxyIndicator(!proxy?.enabled ? 'offline' : proxy.upstream_state === 'error' ? 'degraded' : 'online');
+  renderProxyCheck(proxy);
   if (proxy?.enabled && proxy.base_url && els.proxyConnect.dataset.baseUrl !== proxy.base_url) {
     els.proxyConnect.dataset.baseUrl = proxy.base_url;
     showProxyCommand('', 'proxy.loading');
@@ -2518,6 +2510,8 @@ function renderProxy(proxy) {
     });
   }
   if (!proxy || !proxy.enabled) {
+    delete els.proxyConnect.dataset.baseUrl;
+    showProxyCommand('', 'proxy.unavailable');
     els.proxyBadge.textContent = 'proxy: off';
     els.proxyBadge.className = 'pill offline';
     const detail = proxy?.error ? ` (${proxy.error})` : '';

@@ -1,7 +1,7 @@
 {
   "name": "@tommyyang94/codex-viewer",
   "private": false,
-  "version": "0.1.8",
+  "version": "0.1.9",
   "description": "Web UI and realtime protocol inspector for Codex CLI with direct proxy capture.",
   "type": "module",
   "main": "src/index.js",

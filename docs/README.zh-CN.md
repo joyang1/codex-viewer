@@ -26,13 +26,11 @@ npx @tommyyang94/codex-viewer --port 3789
 
 *一次用户提问，两次生成请求，一次连接预热。所有截图均使用模拟数据。*
 
-## 0.1.8 更新
+## 0.1.9 更新
 
-- **多轮对话复用同一进程。** 网页工作区默认使用常驻的 `codex app-server`。续聊复用已加载的线程，也可复用 MCP 连接。新建会话会创建独立线程。
-- **停止只中断当前轮。** 在网页里确认或拒绝命令和文件变更。生成过程中刷新页面，可以继续查看正在输出的回复，不会重新提交任务。
-- **追踪每条消息的来源。** 多轮共用同一条 WebSocket 时，能匹配的迟到响应仍归属原请求。工具回传和目录变更标出来源请求编号，方便区分本次新增的声明和历史输入。
+**发消息前就能检查 TLS。** 点击**本地代理 → 检查 TLS**，分别查看本地代理、真实上游请求和 TLS 握手的状态。自检不发送提示词或登录凭据，不启动 Codex 对话，不计入请求追踪和 Token 统计。[网络排查](#网络排查) · [Issue #20](https://github.com/joyang1/codex-viewer/issues/20)
 
-升级时先停止旧服务，运行 `npx @tommyyang94/codex-viewer@0.1.8 --port 3789`，再刷新页面。确认 **Codex Viewer** 下方显示 **v0.1.8**。如果本机 CLI 不支持 `codex app-server`，在命令末尾加上 `--runner exec` 即可使用兼容模式。
+升级时先停止旧服务，运行 `npx @tommyyang94/codex-viewer@0.1.9 --port 3789`，再刷新页面。确认 **Codex Viewer** 下方显示 **v0.1.9**。如果本机 CLI 不支持 `codex app-server`，在命令末尾加上 `--runner exec` 即可使用兼容模式。
 
 ## 快速开始
 
@@ -159,7 +157,33 @@ Viewer 只为当前启动的进程设置推理地址，按原路径转发到配�
 
 ### 网络排查
 
-Viewer 遵循 HTTP(S) 代理环境变量和 `NO_PROXY`，macOS 下还会检查系统代理。出现 `UNABLE_TO_VERIFY_LEAF_SIGNATURE` 时请检查上游证书链。若公司代理使用私有 CA，在启动 Viewer 前设置 `NODE_EXTRA_CA_CERTS=/path/to/trusted-ca.pem`，指向可信 CA 文件。支持该能力的 Node 版本还会使用[系统信任库](https://nodejs.org/api/tls.html#tlsgetcacertificatestype)。证书校验始终开启，验证失败会返回不可重试的代理错误。连接中断后 Viewer 不会重放已发送的模型请求。
+通过本机 **localhost** 打开 Viewer，在代理菜单中点击**检查 TLS**。本地代理已启动，不代表能连上模型服务。自检使用已配置的服务商地址，或最近匹配的内置服务（默认 ChatGPT）。它遵循代理环境变量、`NO_PROXY` 和 macOS 系统代理设置，不向模型发送 HTTP 请求，也不发起 WebSocket 升级。
+
+<img src="./screenshots/tls-zh-CN.png" alt="本地代理已启动，但模拟上游证书校验失败" width="389">
+
+- **验证通过**：证书链和主机名校验成功，可核对目标主机、签发机构及有效期。不代表账号已登录、模型有权限或 WebSocket 升级成功。
+- **PROXY_HTTP_407**：代理要求认证。即使本机配置了代理凭据，自检也不会发送。明文 HTTP 地址没有 TLS，自检会跳过。
+- **UNABLE_TO_VERIFY_LEAF_SIGNATURE**：Node 无法验证证书链。请先检查上游是否遗漏中间证书。即使系统 curl 可以访问，[Node 信任库](https://nodejs.org/api/tls.html#tlsgetcacertificatestype)也可能缺少企业私有根证书。Viewer 不会对证书校验错误反复重试。
+
+<details>
+<summary>macOS：从钥匙串导出可信 CA，仅用于本次 Viewer 启动</summary>
+
+向管理员确认企业 CA 的公开证书及 SHA-256 指纹。打开[钥匙串访问](https://support.apple.com/zh-cn/guide/keychain-access/kyca35961/mac)，在“证书”中选中该证书，点击“文件 → 导出项目”。只导出证书，不要导出私钥或身份。将 DER 格式的证书保存为 `~/Downloads/company-root.cer`。已有 PEM 文件可跳过转换。
+
+```bash
+openssl x509 -inform DER -in "$HOME/Downloads/company-root.cer" -out "$HOME/company-root.pem"
+openssl x509 -in "$HOME/company-root.pem" -noout -subject -issuer -fingerprint -sha256
+```
+
+核对管理员提供的指纹。**只有确认匹配后**，才停止旧服务，用以下命令启动已安装的 CLI，单次设置 [NODE_EXTRA_CA_CERTS](https://nodejs.org/api/cli.html#node_extra_ca_certsfile)：
+
+```bash
+NODE_EXTRA_CA_CERTS="$HOME/company-root.pem" codex-viewer --port 3789
+```
+
+Node 只在启动时读取这个变量。重启后刷新页面，再次检查 TLS。请勿关闭证书校验，也不要为消除报错而信任来源不明的证书。
+
+</details>
 
 ## 命令行参数
 
